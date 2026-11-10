@@ -36,7 +36,7 @@ cargo run --release
 
 启动后可以直接通过界面选择本地音频或歌词文件。程序记录原始文件路径，并将曲库、播放列表和其他播放器状态保存在本地。
 
-Linux 默认显示右上角的内联窗口按钮。若使用平铺窗口管理器，可在 `~/.config/romus-demo-local-player/config.toml` 中设置以下内容并重启，隐藏窗口按钮（不影响页面工具栏、Windows 或 macOS）：
+Linux 默认显示右上角的内联窗口按钮。若使用平铺窗口管理器，可在 `~/.config/romus/config.toml` 中设置以下内容并重启，隐藏窗口按钮（不影响页面工具栏、Windows 或 macOS）：
 
 ```toml
 [linux]
@@ -75,7 +75,7 @@ cargo run --release
 
 After startup, use the interface to select local audio or lyric files. The player records the original file paths and keeps the library, playlists, and other player state locally.
 
-On Linux, inline window buttons appear at the top right by default. To hide them, set `[linux]` → `titlebar = "hidden"` in `~/.config/romus-demo-local-player/config.toml` and restart. Use `"inline"` to restore them. This does not affect page tools, Windows, or macOS.
+On Linux, inline window buttons appear at the top right by default. To hide them, set `[linux]` → `titlebar = "hidden"` in `~/.config/romus/config.toml` and restart. Use `"inline"` to restore them. This does not affect page tools, Windows, or macOS.
 
 ### Project scope
 

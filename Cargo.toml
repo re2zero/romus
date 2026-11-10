@@ -6,6 +6,10 @@ license = "MIT"
 readme = "README.md"
 description = "An Apple Music-inspired demo built to show off a GPUI fork"
 
+[[bin]]
+name = "romus"
+path = "src/main.rs"
+
 [workspace]
 members = ["apps/android"]
 default-members = ["."]
@@ -30,7 +34,7 @@ uic = { git = "https://github.com/cradiy/gpui-fusion.git", rev = "d6c84124af8775
 gpui_media = { git = "https://github.com/cradiy/gpui-fusion.git", rev = "d6c84124af8775db003b17c6393c3e38e1097ac5", default-features = false, features = [
   "audio",
 ] }
-gpui_platform = { git = "https://github.com/cradiy/gpui-fusion.git", rev = "d6c84124af8775db003b17c6393c3e38e1097ac5" }
+gpui_platform = { git = "https://github.com/cradiy/gpui-fusion.git", rev = "d6c84124af8775db003b17c6393c3e38e1097ac5", features = ["wayland", "x11"] }
 
 log = "0.4"
 symphonia = { version = "0.6.0", default-features = false, features = [
@@ -73,3 +77,13 @@ smol_str = { opt-level = 3 }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5.19"
+
+# 本地补丁：恢复 fork 中被删除的 X11 后端（见 ../gpui-fusion-x11）
+[patch."https://github.com/cradiy/gpui-fusion.git"]
+gpui = { path = "../gpui-fusion-x11/crates/gpui" }
+gpui_platform = { path = "../gpui-fusion-x11/crates/gpui_platform" }
+gpui_effects = { path = "../gpui-fusion-x11/crates/gpui_effects" }
+gpui_icons = { path = "../gpui-fusion-x11/crates/gpui_icons" }
+gpui_tokio = { path = "../gpui-fusion-x11/crates/gpui_tokio" }
+gpui_media = { path = "../gpui-fusion-x11/crates/gpui_media" }
+uic = { path = "../gpui-fusion-x11/uic" }

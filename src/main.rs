@@ -40,7 +40,7 @@ fn main() -> ExitCode {
 #[cfg(target_os = "linux")]
 fn configure_audio_identity() {
     const PROPERTIES: &str = r#"application.name = "Romus demo"
-application.id = "romus demo"
+application.id = "romus"
 application.icon-name = "multimedia-player"
 node.description = "Romus demo"
 media.name = "Music"
@@ -62,12 +62,12 @@ async fn run() -> ExitCode {
     let loaded_config = match LoadedClientConfig::load_default() {
         Ok(config) => config,
         Err(error) => {
-            eprintln!("Unable to load Romus Demo configuration: {error:#}");
+            eprintln!("Unable to load Romus configuration: {error:#}");
             return ExitCode::FAILURE;
         }
     };
     if let Err(error) = initialize_logger(&loaded_config) {
-        eprintln!("Unable to initialize Romus Demo logging: {error:#}");
+        eprintln!("Unable to initialize Romus logging: {error:#}");
         return ExitCode::FAILURE;
     }
     log::info!(
@@ -77,7 +77,7 @@ async fn run() -> ExitCode {
     let session_store = match SessionStore::load_default() {
         Ok(store) => store,
         Err(error) => {
-            eprintln!("Unable to initialize Romus Demo session storage: {error:#}");
+            eprintln!("Unable to initialize Romus session storage: {error:#}");
             return ExitCode::FAILURE;
         }
     };
@@ -95,16 +95,16 @@ async fn run() -> ExitCode {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: titlebar(),
                     window_background: WindowBackgroundAppearance::Transparent,
-                    app_id: Some("romus demo".to_owned()),
+                    app_id: Some("romus".to_owned()),
                     ..Default::default()
                 },
                 move |window, cx| {
-                    window.set_window_title("Romus Demo");
+                    window.set_window_title("Romus");
                     gpui_apple_music_demo::window::remove_frame(window);
                     cx.new(|cx| MusicApp::new(window, cx))
                 },
             )
-            .expect("failed to open Romus Demo");
+            .expect("failed to open Romus");
             cx.activate(true);
         });
     ExitCode::SUCCESS
@@ -122,7 +122,7 @@ fn initialize_logger(config: &LoadedClientConfig) -> anyhow::Result<()> {
         .log_to_file(
             FileSpec::default()
                 .directory(log_directory)
-                .basename("romus-demo"),
+                .basename("romus"),
         )
         .duplicate_to_stdout(duplicate)
         .format_for_stdout(colored_detailed_format)

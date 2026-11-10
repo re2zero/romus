@@ -1,0 +1,17 @@
+#!/usr/bin/make -f
+export DH_VERBOSE = 1
+export CARGO_NET_OFFLINE = true
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	cargo build --release --locked --bin romus
+
+override_dh_auto_test:
+
+override_dh_auto_clean:
+
+override_dh_auto_install:
+	install -Dm755 target/release/romus debian/romus/usr/bin/romus
+	install -Dm644 debian/romus.desktop debian/romus/usr/share/applications/romus.desktop

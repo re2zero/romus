@@ -1,0 +1,26 @@
+Source: romus
+Section: sound
+Priority: optional
+Maintainer: re2zero <yangwu@uniontech.com>
+Build-Depends: debhelper-compat (= 13), cargo, rustc, pkg-config
+Standards-Version: 4.6.0
+Rules-Requires-Root: no
+
+Package: romus
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends},
+ libegl1,
+ libgl1,
+ libvulkan1,
+ libwayland-client0,
+ libwayland-egl1,
+ libfontconfig1
+Conflicts: gpui-apple-music-demo
+Replaces: gpui-apple-music-demo
+Description: Apple Music-inspired local music player built with GPUI
+ A local music player and UI demo written with GPUI. It manages a local
+ library and playlists, plays audio, reads metadata, artwork and lyrics,
+ and demonstrates animated visual effects.
+ .
+ On Linux it also provides MPRIS media status for desktop panels and
+ media keys, and runs on both Wayland and X11 sessions.

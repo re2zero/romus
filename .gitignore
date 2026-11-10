@@ -1,3 +1,10 @@
 /target
 
 /apps/android/target
+
+# Debian build artifacts
+/debian/romus
+/debian/.debhelper
+/debian/files
+/debian/romus.substvars
+/debian/debhelper-build-stamp

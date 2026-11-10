@@ -893,7 +893,7 @@ fn default_config_path() -> Result<PathBuf, String> {
         return Ok(PathBuf::from(path));
     }
     dirs::config_dir()
-        .map(|path| path.join("romus-demo-local-player/library.toml"))
+        .map(|path| path.join("romus/library.toml"))
         .ok_or_else(|| "The system has no available local config directory".into())
 }
 
