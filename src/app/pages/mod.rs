@@ -10,15 +10,12 @@ pub mod search;
 pub mod settings;
 pub mod songs;
 
-use std::{
-    cell::RefCell,
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use dtk_gpui::theme::ActiveDtkTheme;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Point,
-    Pixels, Render, ScrollHandle, SharedString, Styled, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Pixels,
+    Point, Render, ScrollHandle, SharedString, Styled, WeakEntity, Window, div, prelude::*, px,
 };
 
 use crate::{
@@ -27,10 +24,7 @@ use crate::{
     i18n::tr,
     services::{api::TrackResponse, library_api},
     state::{ImportEvent, ImportManager, PlaybackController, PlaylistStore},
-    ui::{
-        cover, feedback, icons::IconName, menu,
-        strings, theme, widgets,
-    },
+    ui::{cover, feedback, icons::IconName, menu, strings, theme, widgets},
 };
 
 /// Handles shared by every page.
@@ -130,8 +124,7 @@ impl PageHost {
         let liked_services = services.clone();
         let liked = cx.new(|cx| liked::LikedPage::new(cx, liked_services));
         let playlists_services = services.clone();
-        let playlists_page =
-            cx.new(|cx| playlists::PlaylistsPage::new(cx, playlists_services));
+        let playlists_page = cx.new(|cx| playlists::PlaylistsPage::new(cx, playlists_services));
         let search_services = services.clone();
         let search = cx.new(|cx| search::SearchPage::new(cx, search_services));
         let settings_services = services.clone();
@@ -291,7 +284,8 @@ impl PageHost {
             Page::Online => self.online.update(cx, |page, cx| page.show_discover(cx)),
             Page::OnlinePlaylist(id) => {
                 if let Ok(id) = id.parse::<i64>() {
-                    self.online.update(cx, |page, cx| page.show_playlist(id, cx));
+                    self.online
+                        .update(cx, |page, cx| page.show_playlist(id, cx));
                 }
             }
             Page::OnlineSaved => self.online.update(cx, |page, cx| page.show_saved(cx)),
@@ -305,14 +299,10 @@ impl PageHost {
             .playlists
             .update(cx, |store, cx| store.refresh(cx));
         match self.selected {
-            Page::Home | Page::RecentlyAdded => {
-                self.home.update(cx, |page, cx| page.refresh(cx))
-            }
+            Page::Home | Page::RecentlyAdded => self.home.update(cx, |page, cx| page.refresh(cx)),
             Page::Songs => self.songs.update(cx, |page, cx| page.refresh(cx)),
             Page::Albums | Page::Album(_) => self.albums.update(cx, |page, cx| page.refresh(cx)),
-            Page::Artists | Page::Artist(_) => {
-                self.artists.update(cx, |page, cx| page.refresh(cx))
-            }
+            Page::Artists | Page::Artist(_) => self.artists.update(cx, |page, cx| page.refresh(cx)),
             Page::PlayLists(_) => {
                 self.liked.update(cx, |page, cx| page.refresh(cx));
                 self.playlists_page.update(cx, |page, cx| page.refresh(cx));
@@ -469,30 +459,32 @@ impl PageHost {
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |button| button.bg(hover))
-                .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                    let Some(track) = current.clone() else {
-                        return;
-                    };
-                    let favorite = track.favorite;
-                    let id = track.id.clone();
-                    let Ok(api) = crate::services::library_api(cx) else {
-                        return;
-                    };
-                    let task = crate::runtime::Tokio::spawn(cx, async move {
-                        if favorite {
-                            api.unfavorite(&id).await
-                        } else {
-                            api.favorite(&id).await
-                        }
-                    });
-                    task.detach();
-                    playback.update(cx, |playback, cx| {
-                        if let Some(mut track) = playback.queue.current().cloned() {
-                            track.favorite = !favorite;
-                            playback.update_current_track(track, cx);
-                        }
-                    });
-                })
+                .on_click(
+                    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                        let Some(track) = current.clone() else {
+                            return;
+                        };
+                        let favorite = track.favorite;
+                        let id = track.id.clone();
+                        let Ok(api) = crate::services::library_api(cx) else {
+                            return;
+                        };
+                        let task = crate::runtime::Tokio::spawn(cx, async move {
+                            if favorite {
+                                api.unfavorite(&id).await
+                            } else {
+                                api.favorite(&id).await
+                            }
+                        });
+                        task.detach();
+                        playback.update(cx, |playback, cx| {
+                            if let Some(mut track) = playback.queue.current().cloned() {
+                                track.favorite = !favorite;
+                                playback.update_current_track(track, cx);
+                            }
+                        });
+                    },
+                )
                 .child(crate::ui::icons::icon(
                     IconName::Heart,
                     18.,
@@ -515,9 +507,7 @@ impl PageHost {
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |button| button.bg(hover))
-                .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                    action(cx)
-                })
+                .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| action(cx))
                 .child(crate::ui::icons::icon(icon, 18., theme::text(p)))
                 .into_any_element()
         };
@@ -570,7 +560,11 @@ impl PageHost {
             let playback = playback.clone();
             widgets::transport_button(
                 "now-playing-toggle",
-                if playing { IconName::Pause } else { IconName::Play },
+                if playing {
+                    IconName::Pause
+                } else {
+                    IconName::Play
+                },
                 if compact { 46. } else { 54. },
                 p,
                 move |_, _, cx| {
@@ -670,10 +664,9 @@ impl PageHost {
                                 )
                             })
                             .when(trial, |column| {
-                                column.child(div().pt(px(4.)).child(widgets::badge(
-                                    strings::trial(),
-                                    p,
-                                )))
+                                column.child(
+                                    div().pt(px(4.)).child(widgets::badge(strings::trial(), p)),
+                                )
                             }),
                     )
                     .child(like_button),
@@ -714,8 +707,7 @@ impl PageHost {
                     .when_some(start, |row, start| {
                         row.cursor_pointer().on_click(
                             move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                                playback
-                                    .update(cx, |playback, cx| playback.seek_to(start, cx));
+                                playback.update(cx, |playback, cx| playback.seek_to(start, cx));
                             },
                         )
                     })
@@ -780,42 +772,38 @@ impl PageHost {
             .child(widgets::section_title(p, tr("Lyrics", "歌词")))
             .child(lyrics_body);
 
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id("now-playing-back")
-                            .size(px(32.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover({
-                                let hover = theme::hover_background(p);
-                                move |button| button.bg(hover)
-                            })
-                            .on_click(cx.listener(|host, _, _, cx| host.go_back(cx)))
-                            .child(crate::ui::icons::icon(
-                                IconName::ArrowLeft,
-                                18.,
-                                theme::text(p),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(theme::muted(p))
-                            .child(tr("Now playing", "正在播放")),
-                    ),
-            );
+        let header = div().flex().items_center().justify_between().child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .id("now-playing-back")
+                        .size(px(32.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover({
+                            let hover = theme::hover_background(p);
+                            move |button| button.bg(hover)
+                        })
+                        .on_click(cx.listener(|host, _, _, cx| host.go_back(cx)))
+                        .child(crate::ui::icons::icon(
+                            IconName::ArrowLeft,
+                            18.,
+                            theme::text(p),
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(theme::muted(p))
+                        .child(tr("Now playing", "正在播放")),
+                ),
+        );
 
         div()
             .id("now-playing-page")
@@ -838,7 +826,6 @@ impl PageHost {
             )
             .into_any_element()
     }
-
 }
 
 /// Builds the standard track context menu used across pages.
@@ -859,6 +846,10 @@ pub fn track_menu_with(
     extra: Vec<menu::MenuItem>,
     cx: &mut App,
 ) {
+    if let Some(info) = track.online.clone() {
+        online_track_menu(track, &info, position, services, extra, cx);
+        return;
+    }
     let playback = services.playback.clone();
     let playback_for_next = services.playback.clone();
     let playback_for_enqueue = services.playback.clone();
@@ -898,9 +889,7 @@ pub fn track_menu_with(
             .icon(IconName::ListPlus)
             .on_select(move |_, cx| {
                 let playback = playback_for_enqueue.clone();
-                playback.update(cx, |playback, cx| {
-                    playback.enqueue(queue_track.clone(), cx)
-                });
+                playback.update(cx, |playback, cx| playback.enqueue(queue_track.clone(), cx));
             }),
     ];
 
@@ -960,6 +949,97 @@ pub fn track_menu_with(
     menu::open(position, items, cx);
 }
 
+/// Context menu for a row that streams from NetEase: likes are stored on the
+/// online account rather than in the local library.
+fn online_track_menu(
+    track: &TrackResponse,
+    info: &crate::services::api::OnlineTrackInfo,
+    position: Point<Pixels>,
+    services: &Services,
+    extra: Vec<menu::MenuItem>,
+    cx: &mut App,
+) {
+    let playback = services.playback.clone();
+    let play_track = track.clone();
+    let next_track = track.clone();
+    let queue_track = track.clone();
+    let song_id = info.song_id;
+    let liked = crate::services::online::shared().is_liked(song_id);
+    let like_track = track.clone();
+    let like_playback = services.playback.clone();
+
+    let mut items = vec![
+        menu::MenuItem::new(tr("Play", "播放"))
+            .icon(IconName::Play)
+            .on_select(move |_, cx| {
+                playback.update(cx, |playback, cx| {
+                    playback.play_track(play_track.clone(), cx)
+                });
+            }),
+        menu::MenuItem::new(tr("Play next", "下一首播放"))
+            .icon(IconName::ListEnd)
+            .on_select({
+                let playback = services.playback.clone();
+                move |_, cx| {
+                    playback.update(cx, |playback, cx| {
+                        playback.play_next(next_track.clone(), cx)
+                    });
+                }
+            }),
+        menu::MenuItem::new(tr("Add to queue", "添加到播放队列"))
+            .icon(IconName::ListPlus)
+            .on_select({
+                let playback = services.playback.clone();
+                move |_, cx| {
+                    playback.update(cx, |playback, cx| playback.enqueue(queue_track.clone(), cx));
+                }
+            }),
+        menu::MenuItem::new(if liked {
+            tr("Remove from favorites", "取消喜欢")
+        } else {
+            tr("Add to favorites", "喜欢")
+        })
+        .icon(IconName::Heart)
+        .separator_before()
+        .on_select(move |_, cx| {
+            let service = crate::services::online::shared();
+            let playback = like_playback.clone();
+            let track = like_track.clone();
+            let task = cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
+                match service.like(song_id, !liked).await {
+                    Ok(()) => {
+                        playback.update(cx, |playback, cx| {
+                            if let Some(mut current) = playback.queue.current().cloned()
+                                && current.id == track.id
+                            {
+                                current.favorite = !liked;
+                                playback.update_current_track(current, cx);
+                            }
+                        });
+                        cx.update(|cx| {
+                            feedback::success(
+                                if liked {
+                                    tr("Removed from favorites", "已取消喜欢")
+                                } else {
+                                    tr("Added to favorites", "已喜欢")
+                                },
+                                cx,
+                            );
+                        });
+                    }
+                    Err(error) => {
+                        cx.update(|cx| feedback::error(error.user_message(), cx));
+                    }
+                }
+            });
+            task.detach();
+        }),
+    ];
+
+    items.extend(extra.into_iter().map(|item| item.separator_before()));
+    menu::open(position, items, cx);
+}
+
 /// Helper for page headers with an accent "play all" action.
 pub fn play_all(
     services: &Services,
@@ -973,4 +1053,3 @@ pub fn play_all(
         playback.play_from(tracks, 0, shuffle, origin, cx)
     });
 }
-

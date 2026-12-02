@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::i18n::LanguagePreference;
+use crate::services::online::Quality;
 
 const DEFAULT_CONFIG: &str = include_str!("../../config.toml.example");
 
@@ -16,6 +17,7 @@ pub struct ClientConfig {
     pub language: LanguagePreference,
     pub theme: ThemePreference,
     pub online: OnlineConfig,
+    pub playback: PlaybackConfig,
     pub logging: LoggingConfig,
     pub fonts: FontsConfig,
     /// Kept for backwards compatibility with configs written before the DTK
@@ -48,12 +50,30 @@ impl ThemePreference {
 pub struct OnlineConfig {
     /// Hide NetEase tracks that need a membership the current account lacks.
     pub hide_unplayable_vip: bool,
+    /// Requested stream quality for NetEase playback.
+    pub quality: Quality,
 }
 
 impl Default for OnlineConfig {
     fn default() -> Self {
         Self {
             hide_unplayable_vip: true,
+            quality: Quality::Exhigh,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlaybackConfig {
+    /// Restore the last queue and position when Romus starts.
+    pub resume_session: bool,
+}
+
+impl Default for PlaybackConfig {
+    fn default() -> Self {
+        Self {
+            resume_session: true,
         }
     }
 }
@@ -192,6 +212,50 @@ impl LoadedClientConfig {
 
     pub fn hide_unplayable_vip(&self) -> bool {
         self.config.online.hide_unplayable_vip
+    }
+
+    /// Persists the NetEase stream quality choice.
+    pub fn save_online_quality(&self, quality: Quality) -> Result<()> {
+        let contents = fs::read_to_string(&self.path)
+            .with_context(|| format!("failed to read client config {}", self.path.display()))?;
+        let mut document = contents
+            .parse::<toml_edit::DocumentMut>()
+            .with_context(|| format!("invalid client config {}", self.path.display()))?;
+        let table = document.as_table_mut();
+        let online = table
+            .entry("online")
+            .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+        let online = online.as_table_mut().with_context(|| {
+            format!(
+                "online must be a table in client config {}",
+                self.path.display()
+            )
+        })?;
+        online["quality"] = toml_edit::value(quality.level());
+        crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
+            .with_context(|| format!("failed to save client config {}", self.path.display()))
+    }
+
+    /// Persists whether startup should restore the previous playback session.
+    pub fn save_playback_preferences(&self, resume_session: bool) -> Result<()> {
+        let contents = fs::read_to_string(&self.path)
+            .with_context(|| format!("failed to read client config {}", self.path.display()))?;
+        let mut document = contents
+            .parse::<toml_edit::DocumentMut>()
+            .with_context(|| format!("invalid client config {}", self.path.display()))?;
+        let table = document.as_table_mut();
+        let playback = table
+            .entry("playback")
+            .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+        let playback = playback.as_table_mut().with_context(|| {
+            format!(
+                "playback must be a table in client config {}",
+                self.path.display()
+            )
+        })?;
+        playback["resume_session"] = toml_edit::value(resume_session);
+        crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
+            .with_context(|| format!("failed to save client config {}", self.path.display()))
     }
 }
 

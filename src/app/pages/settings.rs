@@ -1,17 +1,23 @@
-//! Settings: appearance, language and account.
+//! Settings: appearance, language, playback, online music and storage.
+
+use std::path::PathBuf;
 
 use dtk_gpui::theme::ActiveDtkTheme;
 use gpui_kit::{
-    AnyElement, Context, EventEmitter, IntoElement, ParentElement, Render,
-    SharedString, Styled, Window, div, prelude::*, px,
+    AnyElement, Context, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled,
+    Window, div, prelude::*, px,
 };
 
 use crate::{
-    app::{ThemeMode, pages::{PageEvent, Services}},
+    app::{
+        ThemeMode,
+        pages::{PageEvent, Services},
+    },
     i18n::{self, LanguagePreference, tr},
+    runtime::Tokio,
     services::{
         config::{LoadedClientConfig, ThemePreference},
-        online,
+        online::{self, Quality},
     },
     ui::{icons::IconName, theme, widgets},
 };
@@ -21,6 +27,10 @@ pub struct SettingsPage {
     theme: ThemePreference,
     language: LanguagePreference,
     hide_unplayable_vip: bool,
+    quality: Quality,
+    resume_session: bool,
+    cache_directory: PathBuf,
+    cache_bytes: u64,
 }
 
 impl EventEmitter<PageEvent> for SettingsPage {}
@@ -28,16 +38,25 @@ impl EventEmitter<PageEvent> for SettingsPage {}
 impl SettingsPage {
     pub fn new(cx: &mut Context<Self>, services: Services) -> Self {
         let config = cx.try_global::<LoadedClientConfig>();
+        let online = online::shared();
         Self {
             services,
             theme: config.map_or_default(|config| config.config.theme),
             language: config.map_or_default(|config| config.config.language),
-            hide_unplayable_vip: config
-                .map_or(false, |config| config.hide_unplayable_vip()),
+            hide_unplayable_vip: config.map_or(false, |config| config.hide_unplayable_vip()),
+            quality: config.map_or_else(|| online.quality(), |config| config.config.online.quality),
+            resume_session: config.is_none_or(|config| config.config.playback.resume_session),
+            cache_directory: online.cache_directory().to_owned(),
+            cache_bytes: online.cache_size(),
         }
     }
 
-    fn card(&self, p: &dtk_gpui::theme::Palette, title: &'static str, body: AnyElement) -> AnyElement {
+    fn card(
+        &self,
+        p: &dtk_gpui::theme::Palette,
+        title: &'static str,
+        body: AnyElement,
+    ) -> AnyElement {
         div()
             .w_full()
             .rounded(px(8.))
@@ -71,26 +90,20 @@ impl Render for SettingsPage {
             let config = config.clone();
             let services = services.clone();
             let page = page.clone();
-            widgets::chip(
-                id,
-                label,
-                theme_preference == pref,
-                p,
-                move |_, _, cx| {
-                    if let Err(error) = config.save_theme(pref) {
-                        crate::ui::feedback::error(error.to_string(), cx);
-                        return;
-                    }
-                    let _ = page.update(cx, |page, cx| {
-                        page.theme = pref;
-                        cx.notify();
-                    });
-                    services.request(
-                        PageEvent::ThemeChanged(ThemeMode::from_preference(pref)),
-                        cx,
-                    );
-                },
-            )
+            widgets::chip(id, label, theme_preference == pref, p, move |_, _, cx| {
+                if let Err(error) = config.save_theme(pref) {
+                    crate::ui::feedback::error(error.to_string(), cx);
+                    return;
+                }
+                let _ = page.update(cx, |page, cx| {
+                    page.theme = pref;
+                    cx.notify();
+                });
+                services.request(
+                    PageEvent::ThemeChanged(ThemeMode::from_preference(pref)),
+                    cx,
+                );
+            })
             .into_any_element()
         };
 
@@ -179,6 +192,28 @@ impl Render for SettingsPage {
                 .into_any_element(),
         );
 
+        let quality = self.quality;
+        let quality_chip = |id: &'static str,
+                            label: &'static str,
+                            value: Quality,
+                            p: &dtk_gpui::theme::Palette|
+         -> AnyElement {
+            let config = config.clone();
+            let page = page.clone();
+            widgets::chip(id, label, quality == value, p, move |_, _, cx| {
+                if let Err(error) = config.save_online_quality(value) {
+                    crate::ui::feedback::error(error.to_string(), cx);
+                    return;
+                }
+                online::shared().set_quality(value);
+                let _ = page.update(cx, |page, cx| {
+                    page.quality = value;
+                    cx.notify();
+                });
+            })
+            .into_any_element()
+        };
+
         let hide_vip = self.hide_unplayable_vip;
         let online_card = {
             let config = config.clone();
@@ -187,6 +222,138 @@ impl Render for SettingsPage {
             self.card(
                 &p,
                 tr("Online music", "在线音乐"),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(theme::text(&p))
+                                    .child(tr("Streaming quality", "在线音质")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme::muted(&p))
+                                    .child(tr(
+                                        "Used for the next NetEase track. Membership-dependent qualities may fall back when the account is not allowed.",
+                                        "对下一首网易云歌曲生效；账号无权限时可能自动回退到较低音质。",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(8.))
+                                    .child(quality_chip(
+                                        "quality-standard",
+                                        tr("Standard", "标准"),
+                                        Quality::Standard,
+                                        &p,
+                                    ))
+                                    .child(quality_chip(
+                                        "quality-higher",
+                                        tr("Higher", "较高"),
+                                        Quality::Higher,
+                                        &p,
+                                    ))
+                                    .child(quality_chip(
+                                        "quality-exhigh",
+                                        tr("High", "极高"),
+                                        Quality::Exhigh,
+                                        &p,
+                                    ))
+                                    .child(quality_chip(
+                                        "quality-lossless",
+                                        tr("Lossless", "无损"),
+                                        Quality::Lossless,
+                                        &p,
+                                    ))
+                                    .child(quality_chip(
+                                        "quality-hires",
+                                        "Hi-Res",
+                                        Quality::Hires,
+                                        &p,
+                                    )),
+                            ),
+                    )
+                    .child(widgets::divider(&p))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .text_color(theme::text(&p))
+                                            .child(tr(
+                                                "Hide unavailable member tracks",
+                                                "隐藏无法播放的会员歌曲",
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(theme::muted(&p))
+                                            .child(tr(
+                                                "Tracks that need a NetEase membership the current account does not have will be hidden.",
+                                                "当前账号没有权限播放的网易云会员歌曲将被隐藏。",
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                dtk_gpui::widgets::SwitchButton::new("settings-hide-vip")
+                                    .checked(hide_vip)
+                                    .on_change(move |value, _, cx| {
+                                        if let Err(error) =
+                                            config.save_online_preferences(*value)
+                                        {
+                                            crate::ui::feedback::error(error.to_string(), cx);
+                                            return;
+                                        }
+                                        if let Some(mut loaded) =
+                                            cx.try_global::<LoadedClientConfig>().cloned()
+                                        {
+                                            loaded.config.online.hide_unplayable_vip = *value;
+                                            cx.set_global(loaded);
+                                        }
+                                        let _ = page.update(cx, |page, cx| {
+                                            page.hide_unplayable_vip = *value;
+                                            cx.notify();
+                                        });
+                                        services.request(
+                                            PageEvent::OnlinePreferencesChanged,
+                                            cx,
+                                        );
+                                    }),
+                            ),
+                    )
+                    .into_any_element(),
+            )
+        };
+
+        let resume_session = self.resume_session;
+        let playback_card = {
+            let config = config.clone();
+            let page = page.clone();
+            self.card(
+                &p,
+                tr("Playback", "播放"),
                 div()
                     .flex()
                     .items_center()
@@ -204,8 +371,8 @@ impl Render for SettingsPage {
                                     .text_size(px(13.))
                                     .text_color(theme::text(&p))
                                     .child(tr(
-                                        "Hide unavailable member tracks",
-                                        "隐藏无法播放的会员歌曲",
+                                        "Resume the last session",
+                                        "启动时恢复上次播放",
                                     )),
                             )
                             .child(
@@ -213,31 +380,127 @@ impl Render for SettingsPage {
                                     .text_size(px(12.))
                                     .text_color(theme::muted(&p))
                                     .child(tr(
-                                        "Tracks that need a NetEase membership the current account does not have will be hidden.",
-                                        "当前账号没有权限播放的网易云会员歌曲将被隐藏。",
+                                        "Restore the previous queue and playback position when Romus starts.",
+                                        "启动 Romus 时恢复上次的播放队列和进度。",
                                     )),
                             ),
                     )
                     .child(
-                        dtk_gpui::widgets::SwitchButton::new("settings-hide-vip")
-                            .checked(hide_vip)
+                        dtk_gpui::widgets::SwitchButton::new("settings-resume-session")
+                            .checked(resume_session)
                             .on_change(move |value, _, cx| {
-                                if let Err(error) = config.save_online_preferences(*value) {
+                                if let Err(error) =
+                                    config.save_playback_preferences(*value)
+                                {
                                     crate::ui::feedback::error(error.to_string(), cx);
                                     return;
                                 }
                                 if let Some(mut loaded) =
                                     cx.try_global::<LoadedClientConfig>().cloned()
                                 {
-                                    loaded.config.online.hide_unplayable_vip = *value;
+                                    loaded.config.playback.resume_session = *value;
                                     cx.set_global(loaded);
                                 }
                                 let _ = page.update(cx, |page, cx| {
-                                    page.hide_unplayable_vip = *value;
+                                    page.resume_session = *value;
                                     cx.notify();
                                 });
-                                services.request(PageEvent::OnlinePreferencesChanged, cx);
                             }),
+                    )
+                    .into_any_element(),
+            )
+        };
+
+        let cache_bytes = self.cache_bytes;
+        let cache_path: SharedString = self.cache_directory.display().to_string().into();
+        let storage_card = {
+            let service = online::shared();
+            let page = page.clone();
+            self.card(
+                &p,
+                tr("Storage", "存储"),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .text_color(theme::text(&p))
+                                            .child(tr("Online stream cache", "在线歌曲缓存")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(theme::muted(&p))
+                                            .child(format_bytes(cache_bytes)),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(11.))
+                                            .text_color(theme::muted(&p))
+                                            .child(cache_path),
+                                    ),
+                            )
+                            .child(widgets::text_button(
+                                "settings-clear-cache",
+                                tr("Clear cache", "清理缓存"),
+                                &p,
+                                move |_, _, cx| {
+                                    let service = service;
+                                    let request =
+                                        Tokio::spawn(
+                                            cx,
+                                            async move { service.clear_cache().await },
+                                        );
+                                    let page = page.clone();
+                                    cx.spawn(async move |cx| {
+                                        let Ok(Ok(())) = request.await else {
+                                            cx.update(|cx| {
+                                                crate::ui::feedback::error(
+                                                    tr("Unable to clear the cache", "无法清理缓存"),
+                                                    cx,
+                                                )
+                                            });
+                                            return;
+                                        };
+                                        let _ = page.update(cx, |page, cx| {
+                                            page.cache_bytes = 0;
+                                            cx.notify();
+                                        });
+                                        cx.update(|cx| {
+                                            crate::ui::feedback::success(
+                                                tr("Cache cleared", "缓存已清理"),
+                                                cx,
+                                            )
+                                        });
+                                    })
+                                    .detach();
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme::muted(&p))
+                            .child(tr(
+                                "Cached songs are downloaded again when needed.",
+                                "缓存的歌曲会在再次播放时重新下载。",
+                            )),
                     )
                     .into_any_element(),
             )
@@ -279,16 +542,13 @@ impl Render for SettingsPage {
                                     .text_color(theme::text(&p))
                                     .child(nickname),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(theme::muted(&p))
-                                    .child(if vip {
-                                        tr("NetEase member", "网易云音乐会员")
-                                    } else {
-                                        tr("NetEase account", "网易云音乐账号")
-                                    }),
-                            ),
+                            .child(div().text_size(px(12.)).text_color(theme::muted(&p)).child(
+                                if vip {
+                                    tr("NetEase member", "网易云音乐会员")
+                                } else {
+                                    tr("NetEase account", "网易云音乐账号")
+                                },
+                            )),
                     )
                     .child(widgets::text_button(
                         "settings-logout",
@@ -316,15 +576,9 @@ impl Render for SettingsPage {
                                 18.,
                                 theme::muted(&p),
                             ))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .text_color(theme::muted(&p))
-                                    .child(tr(
-                                        "Sign in to browse NetEase Music",
-                                        "登录后可浏览网易云音乐",
-                                    )),
-                            ),
+                            .child(div().text_size(px(13.)).text_color(theme::muted(&p)).child(
+                                tr("Sign in to browse NetEase Music", "登录后可浏览网易云音乐"),
+                            )),
                     )
                     .child(widgets::text_button(
                         "settings-login",
@@ -380,6 +634,16 @@ impl Render for SettingsPage {
                             "基于 GPUI 与 DTK 控件库的本地/在线音乐播放器。",
                         )),
                 )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme::muted(&p))
+                        .child(format!(
+                            "{}: {}",
+                            tr("Config file", "配置文件"),
+                            config.path.display()
+                        )),
+                )
                 .into_any_element(),
         );
 
@@ -408,10 +672,28 @@ impl Render for SettingsPage {
                     )
                     .child(theme_card)
                     .child(language_card)
+                    .child(playback_card)
                     .child(online_card)
+                    .child(storage_card)
                     .child(account_card)
                     .child(about_card),
             )
             .into_any_element()
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.;
+    const MIB: f64 = KIB * 1024.;
+    const GIB: f64 = MIB * 1024.;
+    let bytes = bytes as f64;
+    if bytes >= GIB {
+        format!("{:.1} GB", bytes / GIB)
+    } else if bytes >= MIB {
+        format!("{:.1} MB", bytes / MIB)
+    } else if bytes >= KIB {
+        format!("{:.1} KB", bytes / KIB)
+    } else {
+        format!("{:.0} B", bytes)
     }
 }

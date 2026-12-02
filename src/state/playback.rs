@@ -3,12 +3,12 @@ use std::{
     time::Duration,
 };
 
-use gpui_kit::{AppContext, Entity, EventEmitter, Task};
 use crate::audio::{
     AudioPlayer, AudioPlayerEvent, AudioPlayerOptions, AudioSource,
     PlaybackState as MediaPlaybackState, PlaybackTimeline,
 };
 use crate::runtime::Tokio;
+use gpui_kit::{AppContext, Entity, EventEmitter, Task};
 
 use crate::domain::{ArtworkFile, LyricsDocument, PlaybackState, TrackInfo};
 use crate::services::api::{ApiError, LibraryApi, TrackResponse};
@@ -53,7 +53,6 @@ pub struct PlaybackController {
 impl EventEmitter<PlaybackEvent> for PlaybackController {}
 
 impl PlaybackController {
-
     pub fn new(cx: &mut gpui_kit::Context<Self>) -> Self {
         let snapshot = PlaybackState::empty();
         let memory_store = PlaybackMemoryStore::load_default()
@@ -84,12 +83,13 @@ impl PlaybackController {
             let payload = controller.persistence_payload(cx);
             async move {
                 if let Some((store, memory)) = payload
-                    && let Err(error) = crate::runtime::Tokio::handle().spawn_blocking(move || match memory {
-                        Some(memory) => store.save(&memory),
-                        None => store.clear(),
-                    })
-                    .await
-                    .unwrap_or_else(|error| Err(anyhow::anyhow!(error.to_string())))
+                    && let Err(error) = crate::runtime::Tokio::handle()
+                        .spawn_blocking(move || match memory {
+                            Some(memory) => store.save(&memory),
+                            None => store.clear(),
+                        })
+                        .await
+                        .unwrap_or_else(|error| Err(anyhow::anyhow!(error.to_string())))
                 {
                     log::warn!("unable to save playback state while quitting: {error:#}");
                 }
@@ -100,6 +100,12 @@ impl PlaybackController {
     }
 
     pub fn restore(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        let resume_session = cx
+            .try_global::<crate::services::config::LoadedClientConfig>()
+            .is_none_or(|config| config.config.playback.resume_session);
+        if !resume_session {
+            return;
+        }
         let Some(session) = cx.global::<SessionStore>().current() else {
             return;
         };
@@ -350,7 +356,12 @@ impl PlaybackController {
         cx.notify();
     }
 
-    pub fn move_queue_key(&mut self, key: u64, to: usize, cx: &mut gpui_kit::Context<Self>) -> bool {
+    pub fn move_queue_key(
+        &mut self,
+        key: u64,
+        to: usize,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> bool {
         let changed = self.queue.move_by_key(key, to);
         if changed {
             self.schedule_persist(cx);
@@ -719,11 +730,12 @@ impl PlaybackController {
             let Some((store, memory)) = payload else {
                 return;
             };
-            let result = crate::runtime::Tokio::handle().spawn_blocking(move || match memory {
-                Some(memory) => store.save(&memory),
-                None => store.clear(),
-            })
-            .await;
+            let result = crate::runtime::Tokio::handle()
+                .spawn_blocking(move || match memory {
+                    Some(memory) => store.save(&memory),
+                    None => store.clear(),
+                })
+                .await;
             match result {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => log::warn!("unable to save playback memory: {error:#}"),

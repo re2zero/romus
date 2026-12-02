@@ -1,3 +1,25 @@
+romus (0.3.0) unstable; urgency=medium
+
+  * Restore NetEase online search on the search page. Queries are debounced
+    and return local matches plus NetEase songs and playlists with cover
+    thumbnails; online rows get the proper play, queue and like menu.
+  * Restore the floating mini player from the player bar. It shows cover,
+    current lyric, progress and transport controls, can be dragged anywhere
+    and returns to the main window from its cover or expand button.
+  * Replace the cramped player-bar volume slider with a vertical volume
+    popover opened from the speaker button, including a mute toggle.
+  * Fix seeking and volume changes: DTK sliders update their shared
+    SliderState without emitting SliderEvent, so both now observe the state
+    and debounce decoder seeks.
+  * Keep Settings in the title-bar menu only and remove the duplicate
+    sidebar and player-bar overflow entries.
+  * Enrich Settings with NetEase streaming quality, startup session resume,
+    online cache size and cache clearing, plus the config file path.
+  * Add the `[online] quality` and `[playback] resume_session` config
+    options.
+
+ -- re2zero <yangwu@uniontech.com>  Wed, 02 Dec 2026 15:45:00 +0800
+
 romus (0.2.0) unstable; urgency=medium
 
   * Show the application as Romus in desktop menus and launchers, without

@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use dtk_gpui::theme::Palette;
 use gpui_kit::{
-    App, ClickEvent, Div, IntoElement, MouseButton, Point, Pixels, SharedString, Window, div,
+    App, ClickEvent, Div, IntoElement, MouseButton, Pixels, Point, SharedString, Window, div,
     prelude::*, px,
 };
 
@@ -24,6 +24,7 @@ pub struct TrackTable<'a> {
     current_id: Option<&'a str>,
     show_album: bool,
     show_index: bool,
+    id_prefix: SharedString,
     on_play: PlayHandler,
     on_menu: MenuHandler,
 }
@@ -40,6 +41,7 @@ impl<'a> TrackTable<'a> {
             current_id,
             show_album: true,
             show_index: true,
+            id_prefix: SharedString::from("track"),
             on_play,
             on_menu,
         }
@@ -55,6 +57,12 @@ impl<'a> TrackTable<'a> {
         self
     }
 
+    /// Prefixes the element ids so several tables can coexist in one page.
+    pub fn id_prefix(mut self, prefix: impl Into<SharedString>) -> Self {
+        self.id_prefix = prefix.into();
+        self
+    }
+
     pub fn render(&self, p: &Palette) -> Div {
         let mut list = div().w_full().flex().flex_col();
         list = list.child(header(p, self.show_album, self.show_index));
@@ -65,6 +73,7 @@ impl<'a> TrackTable<'a> {
                 self.current_id,
                 self.show_album,
                 self.show_index,
+                &self.id_prefix,
                 p,
                 self.on_play.clone(),
                 self.on_menu.clone(),
@@ -84,7 +93,9 @@ fn header(p: &Palette, show_album: bool, show_index: bool) -> Div {
         .border_color(theme::separator(p))
         .text_size(px(12.))
         .text_color(theme::muted(p))
-        .when(show_index, |header| header.child(div().w(px(34.)).child("#")))
+        .when(show_index, |header| {
+            header.child(div().w(px(34.)).child("#"))
+        })
         .child(div().flex_1().min_w_0().child(tr("Title", "标题")))
         .child(div().w(px(180.)).px(px(10.)).child(strings::artist()))
         .when(show_album, |header| {
@@ -106,6 +117,7 @@ fn row(
     current_id: Option<&str>,
     show_album: bool,
     show_index: bool,
+    id_prefix: &SharedString,
     p: &Palette,
     on_play: PlayHandler,
     on_menu: MenuHandler,
@@ -137,11 +149,7 @@ fn row(
     let playing = current_id.is_some_and(|id| id == track.id);
     let hover = theme::hover_background(p);
     let accent = theme::accent(p);
-    let text = if playing {
-        accent
-    } else {
-        theme::text(p)
-    };
+    let text = if playing { accent } else { theme::text(p) };
     let muted = theme::muted(p);
 
     let play_track = track.clone();
@@ -149,10 +157,12 @@ fn row(
     let more_track = track.clone();
     let play = on_play.clone();
     let more = on_menu.clone();
-    let row_group = SharedString::from(format!("track-row-{index}"));
+    let row_id = SharedString::from(format!("{id_prefix}-row-{index}"));
+    let more_id = SharedString::from(format!("{id_prefix}-more-{index}"));
+    let row_group = SharedString::from(format!("{id_prefix}-track-row-{index}"));
 
     div()
-        .id(("track-row", index))
+        .id(row_id)
         .group(row_group.clone())
         .relative()
         .h(px(40.))
@@ -164,12 +174,7 @@ fn row(
         .hover(move |row| row.bg(hover))
         .on_click(move |_: &ClickEvent, window, cx| play(play_track.clone(), window, cx))
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-            more(
-                menu_track.clone(),
-                event.position,
-                window,
-                cx,
-            );
+            more(menu_track.clone(), event.position, window, cx);
         })
         .when(show_index, |row| {
             row.child(
@@ -232,7 +237,7 @@ fn row(
                 .child({
                     let more_on_button = on_menu.clone();
                     div()
-                        .id(("track-more", index))
+                        .id(more_id)
                         .size(px(28.))
                         .rounded(px(6.))
                         .flex()
@@ -243,12 +248,7 @@ fn row(
                         .hover(move |button| button.bg(hover))
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                            more_on_button(
-                                more_track.clone(),
-                                event.position,
-                                window,
-                                cx,
-                            );
+                            more_on_button(more_track.clone(), event.position, window, cx);
                             cx.stop_propagation();
                         })
                         .child(icons::icon(IconName::EllipsisVertical, 15., muted))

@@ -10,9 +10,9 @@ use dtk_gpui::widgets::{
     window_is_screen_filled,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::slider::{SliderEvent, SliderState};
+use gpui_kit::component::slider::SliderState;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, IntoElement, MouseButton,
+    AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, MouseButton,
     ParentElement, Render, SharedString, Stateful, Styled, Task, Window, div, prelude::*, px,
 };
 
@@ -30,10 +30,7 @@ use crate::{
         playlists_api,
     },
     state::{ImportManager, PlaybackController, PlaylistStore},
-    ui::{
-        feedback, icons::IconName, menu, queue_panel, strings, theme, widgets,
-        lyrics_panel,
-    },
+    ui::{feedback, icons::IconName, lyrics_panel, menu, queue_panel, strings, theme, widgets},
 };
 
 const ACTION_LIGHT: usize = 10;
@@ -64,7 +61,11 @@ pub struct Shell {
     search: Entity<InputState>,
     progress: Entity<SliderState>,
     volume: Entity<SliderState>,
-    seeking: bool,
+    volume_open: bool,
+    volume_sync: f32,
+    progress_sync: f32,
+    seek_task: Option<Task<()>>,
+    mini_window: Option<AnyWindowHandle>,
     about_open: bool,
     name_dialog: Option<NameDialogKind>,
     name_input: Option<Entity<InputState>>,
@@ -100,11 +101,12 @@ impl Shell {
             let imports = imports.clone();
             cx.new(|cx| PageHost::new(window, cx, playback, playlists, imports))
         };
-        content.update(cx, |host, cx| host.attach_navigation(cx.entity().downgrade()));
-
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(strings::search_music().to_owned())
+        content.update(cx, |host, cx| {
+            host.attach_navigation(cx.entity().downgrade())
         });
+
+        let search = cx
+            .new(|cx| InputState::new(window, cx).placeholder(strings::search_music().to_owned()));
         let content_for_search = content.clone();
         let search_for_events = search.clone();
         cx.subscribe(&search, move |_, _, event: &InputEvent, cx| {
@@ -117,29 +119,46 @@ impl Shell {
 
         let progress = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.001));
         let volume = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.01));
-        cx.subscribe(&progress, |shell, _, event: &SliderEvent, cx| match event {
-            SliderEvent::Change(_) => shell.seeking = true,
-            SliderEvent::Release(value) => {
-                shell.seeking = false;
-                let snapshot = shell.playback.read(cx).snapshot.clone();
-                if let Some(duration) = snapshot.timeline.duration() {
-                    let seconds = (value.end().max(0.) as f64) * duration.as_secs_f64();
-                    shell
-                        .playback
-                        .update(cx, |playback, cx| {
+        // DTK sliders write into the shared state and do not emit SliderEvent,
+        // so user-driven changes are detected by observing the state itself.
+        cx.observe(&progress, |shell, _, cx| {
+            let value = shell.progress.read(cx).value().start().clamp(0., 1.);
+            if (value - shell.progress_sync).abs() <= 0.0006 {
+                return;
+            }
+            shell.progress_sync = value;
+            // Seeking on every mouse-move is expensive on the decoder, so wait
+            // for the user to settle on a position.
+            shell.seek_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let Some(this) = this.upgrade() else {
+                    return;
+                };
+                this.update(cx, |shell, cx| {
+                    shell.seek_task = None;
+                    let value = shell.progress.read(cx).value().start().clamp(0., 1.);
+                    let snapshot = shell.playback.read(cx).snapshot.clone();
+                    if let Some(duration) = snapshot.timeline.duration() {
+                        let seconds = value as f64 * duration.as_secs_f64();
+                        shell.playback.update(cx, |playback, cx| {
                             playback.seek_to(Duration::from_secs_f64(seconds), cx)
                         });
-                }
-            }
+                    }
+                });
+            }));
         })
         .detach();
-        cx.subscribe(&volume, |shell, _, event: &SliderEvent, cx| {
-            let value = match event {
-                SliderEvent::Change(value) | SliderEvent::Release(value) => value.end(),
-            };
-            shell.playback.update(cx, |playback, cx| {
-                playback.set_volume(f64::from(value), cx)
-            });
+        cx.observe(&volume, |shell, _, cx| {
+            let value = shell.volume.read(cx).value().start().clamp(0., 1.);
+            if (value - shell.volume_sync).abs() <= 0.0006 {
+                return;
+            }
+            shell.volume_sync = value;
+            shell
+                .playback
+                .update(cx, |playback, cx| playback.set_volume(f64::from(value), cx));
         })
         .detach();
 
@@ -147,7 +166,10 @@ impl Shell {
             shell.on_page_event(event.clone(), cx)
         })
         .detach();
-        cx.subscribe(&imports, |_, _, _: &crate::state::ImportEvent, cx| cx.notify()).detach();
+        cx.subscribe(&imports, |_, _, _: &crate::state::ImportEvent, cx| {
+            cx.notify()
+        })
+        .detach();
         cx.observe(&playback, |shell, _, cx| {
             let error = shell.playback.read(cx).snapshot.error.clone();
             if error != shell.last_playback_error {
@@ -164,6 +186,9 @@ impl Shell {
         cx.observe(&content, |_, _, cx| cx.notify()).detach();
 
         let service = online::shared();
+        if let Some(config) = cx.try_global::<crate::services::config::LoadedClientConfig>() {
+            service.set_quality(config.config.online.quality);
+        }
         let initialize_service = service;
         let initialize = Tokio::spawn(cx, async move {
             initialize_service.initialize().await;
@@ -195,7 +220,11 @@ impl Shell {
             search,
             progress,
             volume,
-            seeking: false,
+            volume_open: false,
+            volume_sync: 1.,
+            progress_sync: 0.,
+            seek_task: None,
+            mini_window: None,
             about_open: false,
             name_dialog: None,
             name_input: None,
@@ -207,7 +236,9 @@ impl Shell {
             login_status: None,
             login_task: None,
         };
-        shell.playback.update(cx, |playback, cx| playback.restore(cx));
+        shell
+            .playback
+            .update(cx, |playback, cx| playback.restore(cx));
         shell
             .content
             .update(cx, |content, cx| content.signed_in(cx));
@@ -288,9 +319,7 @@ impl Shell {
                 return;
             };
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(2))
-                    .await;
+                cx.background_executor().timer(Duration::from_secs(2)).await;
                 let check_service = service;
                 let key_for_check = key.clone();
                 let request = Tokio::spawn(cx, async move {
@@ -394,6 +423,112 @@ impl Shell {
         cx.notify();
     }
 
+    fn enter_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.mini_window {
+            if handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+            {
+                return;
+            }
+            // The user closed the floating window with the window manager.
+            self.mini_window = None;
+        }
+        match crate::ui::mini_player::open(self.playback.clone(), window, cx) {
+            Ok(handle) => self.mini_window = Some(handle),
+            Err(error) => {
+                log::error!("unable to open the mini player: {error:#}");
+                feedback::error(
+                    tr("Unable to open the mini player", "无法打开迷你播放器"),
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn render_volume_popover(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        let snapshot = self.playback.read(cx).snapshot.clone();
+        let percent = (snapshot.volume.clamp(0., 1.) * 100.).round() as i32;
+        let muted = snapshot.muted || snapshot.volume <= 0.001;
+        let volume_icon = if muted {
+            IconName::VolumeX
+        } else {
+            IconName::Volume2
+        };
+        let hover = theme::hover_background(&p);
+        let dismiss = cx.entity().downgrade();
+        div()
+            .id("romus-volume-layer")
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .id("romus-volume-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_click(move |_, _, cx| {
+                        let _ = dismiss.update(cx, |shell, cx| {
+                            shell.volume_open = false;
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(104.))
+                    .bottom(px(theme::PLAYER_BAR_HEIGHT + 10.))
+                    .w(px(56.))
+                    .p(px(8.))
+                    .rounded(px(10.))
+                    .bg(p.window().to_hsla())
+                    .border_1()
+                    .border_color(theme::separator(&p))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
+                    // Keep clicks on the panel from reaching the dismiss layer
+                    // painted underneath (hit testing visits both hitboxes).
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme::muted(&p))
+                            .child(format!("{percent}%")),
+                    )
+                    .child(
+                        div()
+                            .h(px(126.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(DtkSlider::new(&self.volume).vertical().length(116.)),
+                    )
+                    .child(
+                        div()
+                            .id("volume-popup-mute")
+                            .size(px(28.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |button| button.bg(hover))
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                shell
+                                    .playback
+                                    .update(cx, |playback, cx| playback.toggle_muted(cx));
+                                cx.notify();
+                            }))
+                            .child(crate::ui::icons::icon(volume_icon, 16., theme::text(&p))),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn open_create_playlist(&mut self, cx: &mut Context<Self>) {
         self.name_dialog = Some(NameDialogKind::CreatePlaylist);
         self.name_dialog_fresh = true;
@@ -463,9 +598,9 @@ impl Shell {
                     let id = created.id;
                     content.update(cx, |content, cx| {
                         content.navigate(
-                            Page::PlayLists(crate::domain::PlayList::Custom(
-                                SharedString::from(id),
-                            )),
+                            Page::PlayLists(crate::domain::PlayList::Custom(SharedString::from(
+                                id,
+                            ))),
                             cx,
                         )
                     });
@@ -494,7 +629,9 @@ impl Shell {
                     )
                     .await?;
                     playlists.update(cx, |store, cx| store.reload(cx));
-                    cx.update(|cx| feedback::success(tr("Playlist renamed", "已重命名播放列表"), cx));
+                    cx.update(|cx| {
+                        feedback::success(tr("Playlist renamed", "已重命名播放列表"), cx)
+                    });
                     Ok::<(), anyhow::Error>(())
                 });
                 task.detach();
@@ -790,20 +927,6 @@ impl Shell {
             )
             .child(div().flex_1())
             .child(div().px(px(8.)).pb(px(6.)).child(account_row))
-            .child(
-                div()
-                    .px(px(8.))
-                    .pb(px(8.))
-                    .child(self.nav_item(
-                        "nav-settings",
-                        tr("Settings", "设置"),
-                        IconName::Settings,
-                        Page::Settings,
-                        !playing && selected == Page::Settings,
-                        &p,
-                        cx,
-                    )),
-            )
             .into_any_element()
     }
 
@@ -934,12 +1057,8 @@ impl Shell {
                                     let action_id = id.clone();
                                     shell.confirm = Some(ConfirmDialog {
                                         title: tr("Delete playlist", "删除播放列表").into(),
-                                        message: format!(
-                                            "{} {}?",
-                                            tr("Delete", "确定删除"),
-                                            name
-                                        )
-                                        .into(),
+                                        message: format!("{} {}?", tr("Delete", "确定删除"), name)
+                                            .into(),
                                         action: Rc::new(move |_, cx| {
                                             if let Some(shell) = nav.upgrade() {
                                                 let id = action_id.clone();
@@ -973,27 +1092,42 @@ impl Shell {
             .filter(|duration| !duration.is_zero())
             .map(|duration| (position.as_secs_f64() / duration.as_secs_f64()) as f32)
             .unwrap_or(0.);
-        if !self.seeking
+        // While the user is dragging, the slider owns the position; otherwise
+        // follow the decoder.
+        let preview_position = if self.seek_task.is_some() {
+            duration.map(|duration| {
+                duration.mul_f64(self.progress.read(cx).value().start().clamp(0., 1.) as f64)
+            })
+        } else {
+            None
+        };
+        if preview_position.is_none()
             && (self.progress.read(cx).value().start() - ratio).abs() > 0.0005
         {
+            self.progress_sync = ratio;
             self.progress.update(cx, |slider, cx| {
                 slider.set_value(ratio, window, cx);
             });
         }
-        let volume = if snapshot.muted { 0. } else { snapshot.volume as f32 };
+        let volume = snapshot.volume as f32;
         if (self.volume.read(cx).value().start() - volume).abs() > 0.0005 {
+            self.volume_sync = volume;
             self.volume.update(cx, |slider, cx| {
                 slider.set_value(volume, window, cx);
             });
         }
 
         let current_track = queue.current().cloned();
-        let artwork = snapshot.track.artwork.as_ref().map(|artwork| artwork.image.clone());
+        let artwork = snapshot
+            .track
+            .artwork
+            .as_ref()
+            .map(|artwork| artwork.image.clone());
         let title: SharedString = snapshot.track.title.clone();
         let artist: SharedString = snapshot.track.artist.clone();
         let playing = snapshot.is_playing();
         let duration_label = theme::format_duration(duration.unwrap_or_default());
-        let position_label = theme::format_duration(position);
+        let position_label = theme::format_duration(preview_position.unwrap_or(position));
         let shuffle = queue.shuffle;
         let repeat = queue.repeat;
         let repeat_icon = match repeat {
@@ -1020,8 +1154,8 @@ impl Shell {
             0.
         };
         let window_width = window.bounds().size.width.as_f32();
-        let slider_length = (window_width - sidebar_width - panel_width - 640.)
-            .clamp(180., 620.) as f64;
+        let slider_length =
+            (window_width - sidebar_width - panel_width - 640.).clamp(180., 620.) as f64;
 
         let shell = cx.entity().downgrade();
         let playback = self.playback.clone();
@@ -1114,10 +1248,11 @@ impl Shell {
                             .child(title),
                     )
                     .when(trial, |row| {
-                        row.child(div().flex_none().child(widgets::badge(
-                            strings::trial(),
-                            &p,
-                        )))
+                        row.child(
+                            div()
+                                .flex_none()
+                                .child(widgets::badge(strings::trial(), &p)),
+                        )
                     }),
             )
             .child(
@@ -1266,13 +1401,6 @@ impl Shell {
             })
         };
 
-        let mute_action = {
-            let playback = playback.clone();
-            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                playback.update(cx, |playback, cx| playback.toggle_muted(cx));
-            }
-        };
-
         let more_action = {
             let shell = shell.clone();
             move |event: &gpui_kit::MouseDownEvent, _: &mut Window, cx: &mut App| {
@@ -1281,7 +1409,6 @@ impl Shell {
                 let shell_for_now_playing = shell.clone();
                 let shell_for_queue = shell.clone();
                 let shell_for_lyrics = shell.clone();
-                let shell_for_settings = shell.clone();
                 menu::open(
                     position,
                     vec![
@@ -1289,18 +1416,17 @@ impl Shell {
                             .icon(IconName::Disc3)
                             .on_select(move |_, cx| {
                                 let _ = shell_for_now_playing.update(cx, |shell, cx| {
-                                    shell.content.update(cx, |content, cx| {
-                                        content.show_playing(true, cx)
-                                    });
+                                    shell
+                                        .content
+                                        .update(cx, |content, cx| content.show_playing(true, cx));
                                     cx.notify();
                                 });
                             }),
                         menu::MenuItem::new(tr("Play queue", "播放队列"))
                             .icon(IconName::ListMusic)
                             .on_select(move |_, cx| {
-                                let _ = shell_for_queue.update(cx, |shell, cx| {
-                                    shell.toggle_panel(Panel::Queue, cx)
-                                });
+                                let _ = shell_for_queue
+                                    .update(cx, |shell, cx| shell.toggle_panel(Panel::Queue, cx));
                             }),
                         menu::MenuItem::new(tr("Lyrics", "歌词"))
                             .icon(IconName::MicVocal)
@@ -1308,21 +1434,40 @@ impl Shell {
                                 let _ = shell_for_lyrics
                                     .update(cx, |shell, cx| shell.toggle_panel(Panel::Lyrics, cx));
                             }),
-                        menu::MenuItem::new(tr("Settings", "设置"))
-                            .icon(IconName::Settings)
-                            .separator_before()
-                            .on_select(move |_, cx| {
-                                let page = Page::Settings;
-                                let _ = shell_for_settings.update(cx, |shell, cx| {
-                                    shell.content.update(cx, |content, cx| {
-                                        content.navigate(page, cx)
-                                    });
-                                });
-                            }),
                     ],
                     cx,
                 );
             }
+        };
+
+        let volume_button = {
+            let muted = snapshot.muted;
+            let accent = theme::accent(&p);
+            let muted_color = theme::muted(&p);
+            let hover = theme::hover_background(&p);
+            div()
+                .id("player-volume")
+                .size(px(32.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .when(self.volume_open, |button| button.bg(hover))
+                .hover(move |button| button.bg(hover))
+                .on_click(cx.listener(|shell, _, _, cx| {
+                    shell.volume_open = !shell.volume_open;
+                    cx.notify();
+                }))
+                .child(crate::ui::icons::icon(
+                    volume_icon,
+                    16.,
+                    if self.volume_open || muted {
+                        accent
+                    } else {
+                        muted_color
+                    },
+                ))
         };
 
         let right = div()
@@ -1332,6 +1477,26 @@ impl Shell {
             .items_center()
             .justify_end()
             .gap(px(4.))
+            .child({
+                let hover = theme::hover_background(&p);
+                div()
+                    .id("player-mini")
+                    .size(px(32.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |button| button.bg(hover))
+                    .on_click(
+                        cx.listener(|shell, _, window, cx| shell.enter_mini_player(window, cx)),
+                    )
+                    .child(crate::ui::icons::icon(
+                        IconName::PictureInPicture2,
+                        16.,
+                        theme::muted(&p),
+                    ))
+            })
             .child(player_icon_button(
                 "player-queue",
                 IconName::ListMusic,
@@ -1346,28 +1511,7 @@ impl Shell {
                 lyrics_action,
                 &p,
             ))
-            .child(
-                div()
-                    .id("player-mute")
-                    .size(px(32.))
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(move |button| button.bg(hover))
-                    .on_click(mute_action)
-                    .child(crate::ui::icons::icon(
-                        volume_icon,
-                        16.,
-                        theme::muted(&p),
-                    )),
-            )
-            .child(
-                div()
-                    .w(px(96.))
-                    .child(DtkSlider::new(&self.volume).length(80.)),
-            )
+            .child(volume_button)
             .child(
                 div()
                     .id("player-more")
@@ -1417,14 +1561,7 @@ impl Shell {
             items
                 .iter()
                 .map(|item| (item.label().as_ref(), item.is_submenu())),
-            |text| {
-                measure_text_width(
-                    window,
-                    text,
-                    &font_family,
-                    dtk_widgets::MENU_FONT_SIZE,
-                )
-            },
+            |text| measure_text_width(window, text, &font_family, dtk_widgets::MENU_FONT_SIZE),
         );
         let right_width = titlebar_right_width(
             default_window_buttons(true).len(),
@@ -1465,9 +1602,9 @@ impl Shell {
                         ACTION_DARK => shell.apply_theme_mode(ThemeMode::Dark, cx),
                         ACTION_SYSTEM => shell.apply_theme_mode(ThemeMode::System, cx),
                         ACTION_SETTINGS => {
-                            shell.content.update(cx, |content, cx| {
-                                content.navigate(Page::Settings, cx)
-                            });
+                            shell
+                                .content
+                                .update(cx, |content, cx| content.navigate(Page::Settings, cx));
                         }
                         ACTION_ABOUT => shell.about_open = true,
                         ACTION_QUIT => cx.quit(),
@@ -1620,24 +1757,28 @@ impl Shell {
                                 .flex()
                                 .justify_end()
                                 .gap(px(8.))
-                                .child(dtk_gpui::widgets::PushButton::new(
-                                    "name-cancel",
-                                    tr("Cancel", "取消"),
+                                .child(
+                                    dtk_gpui::widgets::PushButton::new(
+                                        "name-cancel",
+                                        tr("Cancel", "取消"),
+                                    )
+                                    .on_click(cx.listener(
+                                        |shell, _, _, cx| {
+                                            shell.name_dialog = None;
+                                            shell.name_input = None;
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
-                                .on_click(cx.listener(|shell, _, _, cx| {
-                                    shell.name_dialog = None;
-                                    shell.name_input = None;
-                                    cx.notify();
-                                })))
-                                .child(dtk_gpui::widgets::PushButton::suggest(
-                                    "name-ok",
-                                    tr("OK", "确定"),
-                                )
-                                .on_click(cx.listener(
-                                    |shell, _, _window, cx| {
-                                        shell.submit_name_dialog(cx)
-                                    },
-                                ))),
+                                .child(
+                                    dtk_gpui::widgets::PushButton::suggest(
+                                        "name-ok",
+                                        tr("OK", "确定"),
+                                    )
+                                    .on_click(cx.listener(
+                                        |shell, _, _window, cx| shell.submit_name_dialog(cx),
+                                    )),
+                                ),
                         ),
                 )
                 .into_any_element(),
@@ -1787,6 +1928,9 @@ impl Render for Shell {
         if let Some(login) = self.render_login_dialog(cx) {
             root = root.child(login);
         }
+        if self.volume_open {
+            root = root.child(self.render_volume_popover(cx));
+        }
         root.child(menu::layer(cx))
     }
 }
@@ -1811,9 +1955,11 @@ impl Shell {
         let status = self.login_status;
         let status_text: SharedString = match status {
             None => tr("Requesting a login QR code…", "正在获取登录二维码…").into(),
-            Some(QrStatus::Waiting) => {
-                tr("Scan with the NetEase Cloud Music app", "请使用网易云音乐 App 扫码登录").into()
-            }
+            Some(QrStatus::Waiting) => tr(
+                "Scan with the NetEase Cloud Music app",
+                "请使用网易云音乐 App 扫码登录",
+            )
+            .into(),
             Some(QrStatus::Confirming) => {
                 tr("Confirm the login on your phone", "请在手机上确认登录").into()
             }
@@ -1821,10 +1967,7 @@ impl Shell {
             Some(QrStatus::Authorized) => tr("Signed in", "登录成功").into(),
         };
         let qr: AnyElement = match &self.login_key {
-            Some(key) => qr_element(
-                &format!("https://music.163.com/login?codekey={key}"),
-                232.,
-            ),
+            Some(key) => qr_element(&format!("https://music.163.com/login?codekey={key}"), 232.),
             None => div()
                 .size(px(232.))
                 .flex()
@@ -1882,12 +2025,14 @@ impl Shell {
                                             "login-retry",
                                             tr("Refresh code", "刷新二维码"),
                                         )
-                                        .on_click(move |_, _, cx| {
-                                            let _ = retry.update(cx, |shell, cx| {
-                                                shell.close_login(cx);
-                                                shell.open_login(cx);
-                                            });
-                                        }),
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                let _ = retry.update(cx, |shell, cx| {
+                                                    shell.close_login(cx);
+                                                    shell.open_login(cx);
+                                                });
+                                            },
+                                        ),
                                     )
                                 })
                                 .child(
@@ -1895,11 +2040,12 @@ impl Shell {
                                         "login-cancel",
                                         tr("Cancel", "取消"),
                                     )
-                                    .on_click(move |_, _, cx| {
-                                        let _ = shell.update(cx, |shell, cx| {
-                                            shell.close_login(cx)
-                                        });
-                                    }),
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            let _ =
+                                                shell.update(cx, |shell, cx| shell.close_login(cx));
+                                        },
+                                    ),
                                 ),
                         ),
                 )
@@ -1952,33 +2098,37 @@ impl Shell {
                                 .flex()
                                 .justify_end()
                                 .gap(px(8.))
-                                .child(dtk_gpui::widgets::PushButton::new(
-                                    "confirm-cancel",
-                                    tr("Cancel", "取消"),
+                                .child(
+                                    dtk_gpui::widgets::PushButton::new(
+                                        "confirm-cancel",
+                                        tr("Cancel", "取消"),
+                                    )
+                                    .on_click({
+                                        let shell = shell.clone();
+                                        move |_, _, cx| {
+                                            let _ = shell.update(cx, |shell, cx| {
+                                                shell.confirm = None;
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
                                 )
-                                .on_click({
-                                    let shell = shell.clone();
-                                    move |_, _, cx| {
-                                        let _ = shell.update(cx, |shell, cx| {
-                                            shell.confirm = None;
-                                            cx.notify();
-                                        });
-                                    }
-                                }))
-                                .child(dtk_gpui::widgets::PushButton::warning(
-                                    "confirm-ok",
-                                    tr("Delete", "删除"),
-                                )
-                                .on_click({
-                                    let shell = shell.clone();
-                                    move |_, window, cx| {
-                                        let _ = shell.update(cx, |shell, cx| {
-                                            shell.confirm = None;
-                                            cx.notify();
-                                        });
-                                        action(window, cx);
-                                    }
-                                })),
+                                .child(
+                                    dtk_gpui::widgets::PushButton::warning(
+                                        "confirm-ok",
+                                        tr("Delete", "删除"),
+                                    )
+                                    .on_click({
+                                        let shell = shell.clone();
+                                        move |_, window, cx| {
+                                            let _ = shell.update(cx, |shell, cx| {
+                                                shell.confirm = None;
+                                                cx.notify();
+                                            });
+                                            action(window, cx);
+                                        }
+                                    }),
+                                ),
                         ),
                 )
                 .into_any_element(),

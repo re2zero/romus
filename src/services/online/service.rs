@@ -47,7 +47,7 @@ pub struct OnlineService {
     library_dir: PathBuf,
     initialized: AtomicBool,
     init_lock: tokio::sync::Mutex<()>,
-    quality: Quality,
+    quality: RwLock<Quality>,
 }
 
 static SERVICE: OnceLock<OnlineService> = OnceLock::new();
@@ -94,7 +94,7 @@ impl OnlineService {
             library_dir,
             initialized: AtomicBool::new(false),
             init_lock: tokio::sync::Mutex::new(()),
-            quality: Quality::Exhigh,
+            quality: RwLock::new(Quality::Exhigh),
         }
     }
 
@@ -124,7 +124,45 @@ impl OnlineService {
     }
 
     pub fn quality(&self) -> Quality {
-        self.quality
+        *self
+            .quality
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn set_quality(&self, quality: Quality) {
+        *self
+            .quality
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = quality;
+    }
+
+    /// Directory that holds cached stream fragments.
+    pub fn cache_directory(&self) -> &Path {
+        &self.cache_dir
+    }
+
+    /// Total size of the cached stream fragments, in bytes.
+    pub fn cache_size(&self) -> u64 {
+        let Ok(entries) = std::fs::read_dir(&self.cache_dir) else {
+            return 0;
+        };
+        entries
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| entry.metadata().ok())
+            .filter(|metadata| metadata.is_file())
+            .map(|metadata| metadata.len())
+            .sum()
+    }
+
+    /// Removes every cached stream fragment. Currently playing files keep
+    /// working because their handles are already open.
+    pub async fn clear_cache(&self) -> Result<()> {
+        match tokio::fs::remove_dir_all(&self.cache_dir).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(Error::Transport),
+        }
     }
 
     pub fn liked_ids(&self) -> HashSet<i64> {
@@ -273,7 +311,7 @@ impl OnlineService {
 
     pub async fn stream_ticket(&self, id: i64) -> Result<StreamTicket> {
         self.ensure_guest().await?;
-        self.client.stream(id, self.quality).await
+        self.client.stream(id, self.quality()).await
     }
 
     pub async fn lyrics(&self, id: i64) -> Result<String> {
