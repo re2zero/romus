@@ -1,4 +1,4 @@
-use gpui::SharedString;
+use gpui_kit::SharedString;
 use serde::Serialize;
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -12,6 +12,11 @@ pub enum Page {
     Album(SharedString),
     Songs,
     PlayLists(PlayList),
+    Online,
+    OnlinePlaylist(SharedString),
+    OnlineSaved,
+    OnlineLiked,
+    Settings,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]

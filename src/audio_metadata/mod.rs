@@ -21,6 +21,8 @@ pub struct AudioMetadata {
     pub year: Option<String>,
     pub lyrics: Option<String>,
     pub artwork: Option<EmbeddedArtwork>,
+    /// Set when an artwork frame exists even if its bytes were not loaded.
+    pub artwork_present: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -30,13 +32,23 @@ pub struct EmbeddedArtwork {
 }
 
 pub fn read_audio_metadata(path: &Path) -> std::io::Result<AudioMetadata> {
+    read_audio_metadata_with_artwork(path, true)
+}
+
+/// Reads tags, optionally skipping the (potentially multi-megabyte) embedded
+/// artwork payload. Library listings only need to know whether art exists, so
+/// they pass `false` and avoid copying every cover into memory on each query.
+pub fn read_audio_metadata_with_artwork(
+    path: &Path,
+    include_artwork: bool,
+) -> std::io::Result<AudioMetadata> {
     let mut file = File::open(path)?;
     let mut signature = [0_u8; 10];
     let read = file.read(&mut signature)?;
     file.seek(SeekFrom::Start(0))?;
 
     if read >= 4 && &signature[..4] == b"fLaC" {
-        return read_flac_metadata(file);
+        return read_flac_metadata(file, include_artwork);
     }
     if read >= 4 && &signature[..4] == b"OggS" {
         return read_ogg_metadata(file);
@@ -45,10 +57,10 @@ pub fn read_audio_metadata(path: &Path) -> std::io::Result<AudioMetadata> {
         return read_wav_metadata(file);
     }
     if read >= 8 && &signature[4..8] == b"ftyp" {
-        return read_mp4_metadata(file);
+        return read_mp4_metadata(file, include_artwork);
     }
     if read >= 3 && &signature[..3] == b"ID3" {
-        return read_id3v2_metadata(file, signature);
+        return read_id3v2_metadata(file, signature, include_artwork);
     }
 
     Ok(AudioMetadata::default())
@@ -114,7 +126,7 @@ fn parse_wav_info(metadata: &mut AudioMetadata, data: &[u8]) {
     }
 }
 
-fn read_flac_metadata(mut file: File) -> std::io::Result<AudioMetadata> {
+fn read_flac_metadata(mut file: File, include_artwork: bool) -> std::io::Result<AudioMetadata> {
     let mut magic = [0_u8; 4];
     file.read_exact(&mut magic)?;
     if &magic != b"fLaC" {
@@ -136,9 +148,14 @@ fn read_flac_metadata(mut file: File) -> std::io::Result<AudioMetadata> {
             file.read_exact(&mut data)?;
             merge_metadata(&mut metadata, parse_vorbis_comment(&data));
         } else if block_type == 6 {
-            let mut data = vec![0_u8; length as usize];
-            file.read_exact(&mut data)?;
-            metadata.artwork = parse_flac_picture(&data);
+            metadata.artwork_present = true;
+            if include_artwork {
+                let mut data = vec![0_u8; length as usize];
+                file.read_exact(&mut data)?;
+                metadata.artwork = parse_flac_picture(&data);
+            } else {
+                file.seek(SeekFrom::Current(length as i64))?;
+            }
         } else {
             file.seek(SeekFrom::Current(length as i64))?;
         }
@@ -230,6 +247,7 @@ fn merge_metadata(target: &mut AudioMetadata, source: AudioMetadata) {
     if target.artwork.is_none() {
         target.artwork = source.artwork;
     }
+    target.artwork_present |= source.artwork_present;
 }
 
 fn clean_text(value: String) -> Option<String> {
@@ -268,4 +286,60 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|part| part == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut frame = Vec::with_capacity(10 + payload.len());
+        frame.extend_from_slice(id);
+        frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&[0, 0]);
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    fn id3_file() -> tempfile::TempPath {
+        let title = frame(b"TIT2", b"\x03Hello");
+        let mut picture = vec![
+            0, b'i', b'm', b'a', b'g', b'e', b'/', b'j', b'p', b'e', b'g',
+        ];
+        picture.extend_from_slice(&[0, 0, 0, 0xff, 0xd8, 0xff, 0x01, 0x02]);
+        // mime terminator, picture type, empty description terminator, image.
+        let picture = frame(b"APIC", &picture);
+        let body = [title.as_slice(), picture.as_slice()].concat();
+        let size = body.len() as u32;
+        let synchsafe = [
+            ((size >> 21) & 0x7f) as u8,
+            ((size >> 14) & 0x7f) as u8,
+            ((size >> 7) & 0x7f) as u8,
+            (size & 0x7f) as u8,
+        ];
+        let mut bytes = b"ID3\x03\x00\x00".to_vec();
+        bytes.extend_from_slice(&synchsafe);
+        bytes.extend_from_slice(&body);
+        let path = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn listings_can_skip_embedded_artwork() {
+        let path = id3_file();
+        let metadata = read_audio_metadata_with_artwork(&path, false).unwrap();
+        assert_eq!(metadata.title.as_deref(), Some("Hello"));
+        assert!(metadata.artwork_present);
+        assert!(metadata.artwork.is_none());
+    }
+
+    #[test]
+    fn artwork_is_returned_when_requested() {
+        let path = id3_file();
+        let metadata = read_audio_metadata_with_artwork(&path, true).unwrap();
+        let artwork = metadata.artwork.expect("artwork should decode");
+        assert_eq!(artwork.mime_type, "image/jpeg");
+        assert_eq!(artwork.data, [0xff, 0xd8, 0xff, 0x01, 0x02]);
+    }
 }

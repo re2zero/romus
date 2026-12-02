@@ -1,5 +1,10 @@
-pub mod components;
+pub mod cover;
+pub mod feedback;
+pub mod icons;
+pub mod lyrics_panel;
+pub mod menu;
+pub mod queue_panel;
 pub mod strings;
 pub mod theme;
-mod tooltip;
-pub use tooltip::timeline_tooltip;
+pub mod track_list;
+pub mod widgets;

@@ -3,12 +3,12 @@ use std::{
     time::Duration,
 };
 
-use gpui::{AppContext, Entity, EventEmitter, Task};
-use gpui_media::{
+use gpui_kit::{AppContext, Entity, EventEmitter, Task};
+use crate::audio::{
     AudioPlayer, AudioPlayerEvent, AudioPlayerOptions, AudioSource,
     PlaybackState as MediaPlaybackState, PlaybackTimeline,
 };
-use gpui_tokio::Tokio;
+use crate::runtime::Tokio;
 
 use crate::domain::{ArtworkFile, LyricsDocument, PlaybackState, TrackInfo};
 use crate::services::api::{ApiError, LibraryApi, TrackResponse};
@@ -22,6 +22,9 @@ use crate::ui::strings;
 
 pub enum PlaybackEvent {
     AuthenticationRequired,
+    LibraryChanged,
+    /// The current track is a limited NetEase preview rather than a full song.
+    TrialTrack,
 }
 
 const PREVIOUS_RESTART_AFTER: Duration = Duration::from_secs(3);
@@ -50,13 +53,8 @@ pub struct PlaybackController {
 impl EventEmitter<PlaybackEvent> for PlaybackController {}
 
 impl PlaybackController {
-    pub(crate) fn artwork_is_loading(&self) -> bool {
-        self.metadata_task.is_some()
-            && self.snapshot.track.artwork.is_none()
-            && self.queue.current().is_some_and(|track| track.has_artwork)
-    }
 
-    pub fn new(cx: &mut gpui::Context<Self>) -> Self {
+    pub fn new(cx: &mut gpui_kit::Context<Self>) -> Self {
         let snapshot = PlaybackState::empty();
         let memory_store = PlaybackMemoryStore::load_default()
             .inspect_err(|error| log::warn!("unable to initialize playback memory: {error:#}"))
@@ -86,7 +84,7 @@ impl PlaybackController {
             let payload = controller.persistence_payload(cx);
             async move {
                 if let Some((store, memory)) = payload
-                    && let Err(error) = tokio::task::spawn_blocking(move || match memory {
+                    && let Err(error) = crate::runtime::Tokio::handle().spawn_blocking(move || match memory {
                         Some(memory) => store.save(&memory),
                         None => store.clear(),
                     })
@@ -101,7 +99,7 @@ impl PlaybackController {
         controller
     }
 
-    pub fn restore(&mut self, cx: &mut gpui::Context<Self>) {
+    pub fn restore(&mut self, cx: &mut gpui_kit::Context<Self>) {
         let Some(session) = cx.global::<SessionStore>().current() else {
             return;
         };
@@ -148,7 +146,7 @@ impl PlaybackController {
         }
     }
 
-    fn refresh_queue_durations(&mut self, cx: &mut gpui::Context<Self>) {
+    fn refresh_queue_durations(&mut self, cx: &mut gpui_kit::Context<Self>) {
         if !self
             .queue
             .items
@@ -189,7 +187,7 @@ impl PlaybackController {
         }));
     }
 
-    pub fn play_track(&mut self, track: TrackResponse, cx: &mut gpui::Context<Self>) {
+    pub fn play_track(&mut self, track: TrackResponse, cx: &mut gpui_kit::Context<Self>) {
         self.play_from(vec![track], 0, false, None, cx);
     }
 
@@ -197,7 +195,7 @@ impl PlaybackController {
         &mut self,
         track_id: &str,
         lyrics: &str,
-        cx: &mut gpui::Context<Self>,
+        cx: &mut gpui_kit::Context<Self>,
     ) {
         if self.playing_track_id.as_deref() != Some(track_id) {
             return;
@@ -212,15 +210,27 @@ impl PlaybackController {
         start: usize,
         shuffle: bool,
         origin: Option<QueueOrigin>,
-        cx: &mut gpui::Context<Self>,
+        cx: &mut gpui_kit::Context<Self>,
     ) {
         if tracks.is_empty() {
             return;
         }
+        if shuffle {
+            // Explicit "shuffle" buttons switch the shared queue mode. The
+            // list's regular play button passes false and keeps whatever mode
+            // the user picked in a menu or in the player bar.
+            self.queue.shuffle = true;
+            self.queue.repeat = RepeatMode::Off;
+        }
         let start = start.min(tracks.len() - 1);
         let track = tracks[start].clone();
-        self.queue.play_from(tracks, start, shuffle, origin);
+        self.queue.play_from(tracks, start, origin);
         if self.playing_track_id.as_deref() == Some(track.id.as_str()) && self.player.is_some() {
+            // A restored or paused queue can already point at this track. The
+            // play button must resume it instead of silently doing nothing.
+            if !self.snapshot.is_playing() {
+                self.set_playing(true, cx);
+            }
             self.schedule_persist(cx);
             cx.notify();
             return;
@@ -228,11 +238,11 @@ impl PlaybackController {
         self.start_track(track, cx);
     }
 
-    pub fn play_next(&mut self, track: TrackResponse, cx: &mut gpui::Context<Self>) {
+    pub fn play_next(&mut self, track: TrackResponse, cx: &mut gpui_kit::Context<Self>) {
         self.play_next_many(vec![track], cx);
     }
 
-    pub fn play_next_many(&mut self, tracks: Vec<TrackResponse>, cx: &mut gpui::Context<Self>) {
+    pub fn play_next_many(&mut self, tracks: Vec<TrackResponse>, cx: &mut gpui_kit::Context<Self>) {
         let Some(first) = tracks.first().cloned() else {
             return;
         };
@@ -246,11 +256,11 @@ impl PlaybackController {
         }
     }
 
-    pub fn enqueue(&mut self, track: TrackResponse, cx: &mut gpui::Context<Self>) {
+    pub fn enqueue(&mut self, track: TrackResponse, cx: &mut gpui_kit::Context<Self>) {
         self.enqueue_many(vec![track], cx);
     }
 
-    pub fn enqueue_many(&mut self, tracks: Vec<TrackResponse>, cx: &mut gpui::Context<Self>) {
+    pub fn enqueue_many(&mut self, tracks: Vec<TrackResponse>, cx: &mut gpui_kit::Context<Self>) {
         let Some(first) = tracks.first().cloned() else {
             return;
         };
@@ -264,7 +274,7 @@ impl PlaybackController {
         }
     }
 
-    pub fn skip_next(&mut self, cx: &mut gpui::Context<Self>) {
+    pub fn skip_next(&mut self, cx: &mut gpui_kit::Context<Self>) {
         let Some(track) = self.queue.advance() else {
             return;
         };
@@ -277,7 +287,7 @@ impl PlaybackController {
         self.start_track(track, cx);
     }
 
-    pub fn skip_previous(&mut self, cx: &mut gpui::Context<Self>) {
+    pub fn skip_previous(&mut self, cx: &mut gpui_kit::Context<Self>) {
         let position = self.snapshot.timeline.position();
         if position >= PREVIOUS_RESTART_AFTER || !self.queue.has_previous() {
             self.restart_current(cx);
@@ -289,14 +299,14 @@ impl PlaybackController {
         self.start_track(track, cx);
     }
 
-    pub fn play_queue_index(&mut self, index: usize, cx: &mut gpui::Context<Self>) {
+    pub fn play_queue_index(&mut self, index: usize, cx: &mut gpui_kit::Context<Self>) {
         let Some(track) = self.queue.jump(index) else {
             return;
         };
         self.start_track(track, cx);
     }
 
-    pub fn play_queue_key(&mut self, key: u64, cx: &mut gpui::Context<Self>) {
+    pub fn play_queue_key(&mut self, key: u64, cx: &mut gpui_kit::Context<Self>) {
         if self.queue.current_key() == Some(key) {
             self.restart_finished_track(cx);
             return;
@@ -307,13 +317,13 @@ impl PlaybackController {
         self.start_track(track, cx);
     }
 
-    pub fn remove_queue_index(&mut self, index: usize, cx: &mut gpui::Context<Self>) {
+    pub fn remove_queue_index(&mut self, index: usize, cx: &mut gpui_kit::Context<Self>) {
         self.queue.remove(index);
         self.schedule_persist(cx);
         cx.notify();
     }
 
-    pub fn remove_queue_key(&mut self, key: u64, cx: &mut gpui::Context<Self>) {
+    pub fn remove_queue_key(&mut self, key: u64, cx: &mut gpui_kit::Context<Self>) {
         let was_current = self.queue.current_key() == Some(key);
         self.queue.remove_key(key);
         if was_current {
@@ -328,19 +338,19 @@ impl PlaybackController {
         }
     }
 
-    pub fn play_next_queue_key(&mut self, key: u64, cx: &mut gpui::Context<Self>) {
+    pub fn play_next_queue_key(&mut self, key: u64, cx: &mut gpui_kit::Context<Self>) {
         self.queue.play_next_key(key);
         self.schedule_persist(cx);
         cx.notify();
     }
 
-    pub fn move_queue_key_to_end(&mut self, key: u64, cx: &mut gpui::Context<Self>) {
+    pub fn move_queue_key_to_end(&mut self, key: u64, cx: &mut gpui_kit::Context<Self>) {
         self.queue.move_key_to_end(key);
         self.schedule_persist(cx);
         cx.notify();
     }
 
-    pub fn move_queue_key(&mut self, key: u64, to: usize, cx: &mut gpui::Context<Self>) -> bool {
+    pub fn move_queue_key(&mut self, key: u64, to: usize, cx: &mut gpui_kit::Context<Self>) -> bool {
         let changed = self.queue.move_by_key(key, to);
         if changed {
             self.schedule_persist(cx);
@@ -349,25 +359,50 @@ impl PlaybackController {
         changed
     }
 
-    pub fn clear_up_next(&mut self, cx: &mut gpui::Context<Self>) {
+    pub fn clear_up_next(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.queue.clear_up_next();
         self.schedule_persist(cx);
         cx.notify();
     }
 
-    pub fn toggle_shuffle(&mut self, cx: &mut gpui::Context<Self>) {
+    /// Rebuilds the placeholder title/artist after a language change. Real
+    /// queue entries keep their metadata untouched.
+    pub fn refresh_empty_labels(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        if self.queue.current().is_none() {
+            self.snapshot.track = TrackInfo::empty();
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_shuffle(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.queue.toggle_shuffle();
         self.schedule_persist(cx);
         cx.notify();
     }
 
-    pub fn cycle_repeat(&mut self, cx: &mut gpui::Context<Self>) {
+    /// Applies a playback mode chosen from a list's mode menu.
+    pub fn set_queue_mode(
+        &mut self,
+        shuffle: bool,
+        repeat: RepeatMode,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if self.queue.shuffle == shuffle && self.queue.repeat == repeat {
+            return;
+        }
+        self.queue.shuffle = shuffle;
+        self.queue.repeat = repeat;
+        self.schedule_persist(cx);
+        cx.notify();
+    }
+
+    pub fn cycle_repeat(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.queue.cycle_repeat();
         self.schedule_persist(cx);
         cx.notify();
     }
 
-    pub fn update_queue_track(&mut self, track: TrackResponse, cx: &mut gpui::Context<Self>) {
+    pub fn update_queue_track(&mut self, track: TrackResponse, cx: &mut gpui_kit::Context<Self>) {
         let mut changed = false;
         for item in &mut self.queue.items {
             if item.track.id == track.id {
@@ -381,6 +416,20 @@ impl PlaybackController {
         }
     }
 
+    /// Replaces the current queue entry after an online row gained a local file id.
+    pub fn update_current_track(&mut self, track: TrackResponse, cx: &mut gpui_kit::Context<Self>) {
+        let Some(index) = self.queue.index else {
+            return;
+        };
+        let Some(item) = self.queue.items.get_mut(index) else {
+            return;
+        };
+        self.playing_track_id = Some(track.id.clone());
+        item.track = track;
+        self.schedule_persist(cx);
+        cx.notify();
+    }
+
     pub fn can_skip_next(&self) -> bool {
         self.queue.has_next()
             || self.queue.repeat == RepeatMode::All
@@ -391,7 +440,7 @@ impl PlaybackController {
         self.queue.current().is_some()
     }
 
-    fn restart_current(&mut self, cx: &mut gpui::Context<Self>) {
+    fn restart_current(&mut self, cx: &mut gpui_kit::Context<Self>) {
         if self.restart_finished_track(cx) {
             return;
         }
@@ -408,7 +457,7 @@ impl PlaybackController {
             return;
         }
         if let Err(error) = player.update(cx, |player, cx| {
-            player.seek_to(Duration::ZERO, gpui_media::SeekMode::Accurate, cx)?;
+            player.seek_to(Duration::ZERO, crate::audio::SeekMode::Accurate, cx)?;
             player.play(cx)
         }) {
             log::warn!("unable to restart the current track: {error}");
@@ -417,7 +466,7 @@ impl PlaybackController {
         cx.notify();
     }
 
-    fn restart_finished_track(&mut self, cx: &mut gpui::Context<Self>) -> bool {
+    fn restart_finished_track(&mut self, cx: &mut gpui_kit::Context<Self>) -> bool {
         if matches!(
             self.snapshot.status,
             MediaPlaybackState::Ended | MediaPlaybackState::Error(_)
@@ -429,7 +478,7 @@ impl PlaybackController {
         false
     }
 
-    fn start_track(&mut self, track: TrackResponse, cx: &mut gpui::Context<Self>) {
+    fn start_track(&mut self, track: TrackResponse, cx: &mut gpui_kit::Context<Self>) {
         self.prepare_track(track, Duration::ZERO, true, cx);
     }
 
@@ -438,10 +487,13 @@ impl PlaybackController {
         track: TrackResponse,
         position: Duration,
         autoplay: bool,
-        cx: &mut gpui::Context<Self>,
+        cx: &mut gpui_kit::Context<Self>,
     ) {
         self.play_generation = self.play_generation.wrapping_add(1);
         let generation = self.play_generation;
+        if let Some(previous) = self.snapshot.track.artwork.as_ref() {
+            gpui_kit::ImageSource::Image(previous.image.clone()).remove_asset(cx);
+        }
         self.player = None;
         self.play_task = None;
         self.metadata_task = None;
@@ -470,6 +522,7 @@ impl PlaybackController {
                 track.album.as_deref(),
             ),
             error: None,
+            trial: false,
         };
         cx.notify();
 
@@ -479,7 +532,7 @@ impl PlaybackController {
         self.publish_mpris();
     }
 
-    pub fn seek_by(&mut self, delta: Duration, backward: bool, cx: &mut gpui::Context<Self>) {
+    pub fn seek_by(&mut self, delta: Duration, backward: bool, cx: &mut gpui_kit::Context<Self>) {
         let Some(player) = self.player.clone() else {
             return;
         };
@@ -492,7 +545,7 @@ impl PlaybackController {
             } else {
                 player.position().saturating_add(delta)
             };
-            player.seek_to(position, gpui_media::SeekMode::Accurate, cx)
+            player.seek_to(position, crate::audio::SeekMode::Accurate, cx)
         });
         if let Err(error) = result {
             log::warn!("unable to seek: {error}");
@@ -500,7 +553,7 @@ impl PlaybackController {
         self.publish_mpris();
     }
 
-    pub fn toggle_playback(&mut self, cx: &mut gpui::Context<Self>) {
+    pub fn toggle_playback(&mut self, cx: &mut gpui_kit::Context<Self>) {
         if self.restart_finished_track(cx) {
             return;
         }
@@ -514,7 +567,7 @@ impl PlaybackController {
         self.publish_mpris();
     }
 
-    pub fn set_playing(&mut self, playing: bool, cx: &mut gpui::Context<Self>) {
+    pub fn set_playing(&mut self, playing: bool, cx: &mut gpui_kit::Context<Self>) {
         if playing && self.restart_finished_track(cx) {
             return;
         }
@@ -536,7 +589,7 @@ impl PlaybackController {
         self.publish_mpris();
     }
 
-    pub fn seek_to(&mut self, position: Duration, cx: &mut gpui::Context<Self>) {
+    pub fn seek_to(&mut self, position: Duration, cx: &mut gpui_kit::Context<Self>) {
         let Some(player) = self.player.clone() else {
             return;
         };
@@ -544,14 +597,14 @@ impl PlaybackController {
             return;
         }
         if let Err(error) = player.update(cx, |player, cx| {
-            player.seek_to(position, gpui_media::SeekMode::Accurate, cx)
+            player.seek_to(position, crate::audio::SeekMode::Accurate, cx)
         }) {
             log::warn!("unable to seek: {error}");
         }
         self.publish_mpris();
     }
 
-    pub fn set_volume(&mut self, volume: f64, cx: &mut gpui::Context<Self>) {
+    pub fn set_volume(&mut self, volume: f64, cx: &mut gpui_kit::Context<Self>) {
         let volume = volume.clamp(0., 1.);
         if let Some(player) = self.player.clone() {
             player.update(cx, |player, cx| {
@@ -571,7 +624,7 @@ impl PlaybackController {
         self.publish_mpris();
     }
 
-    pub fn toggle_muted(&mut self, cx: &mut gpui::Context<Self>) {
+    pub fn toggle_muted(&mut self, cx: &mut gpui_kit::Context<Self>) {
         if let Some(player) = self.player.clone() {
             player.update(cx, |player, cx| player.toggle_muted(cx));
         } else {
@@ -582,13 +635,16 @@ impl PlaybackController {
         self.publish_mpris();
     }
 
-    pub fn stop_playback(&mut self, cx: &mut gpui::Context<Self>) {
+    pub fn stop_playback(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.queue.clear();
         self.stop_player(cx);
     }
 
-    fn stop_player(&mut self, cx: &mut gpui::Context<Self>) {
+    fn stop_player(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.play_generation = self.play_generation.wrapping_add(1);
+        if let Some(previous) = self.snapshot.track.artwork.as_ref() {
+            gpui_kit::ImageSource::Image(previous.image.clone()).remove_asset(cx);
+        }
         self.player = None;
         self.play_task = None;
         self.metadata_task = None;
@@ -609,7 +665,7 @@ impl PlaybackController {
     pub fn handle_mpris_command(
         &mut self,
         command: mpris::MprisCommand,
-        cx: &mut gpui::Context<Self>,
+        cx: &mut gpui_kit::Context<Self>,
     ) {
         match command {
             mpris::MprisCommand::Play => self.set_playing(true, cx),
@@ -647,7 +703,7 @@ impl PlaybackController {
         cx.notify();
     }
 
-    fn schedule_persist(&mut self, cx: &mut gpui::Context<Self>) {
+    fn schedule_persist(&mut self, cx: &mut gpui_kit::Context<Self>) {
         if self.persist_task.is_some() || self.memory_store.is_none() {
             return;
         }
@@ -663,7 +719,7 @@ impl PlaybackController {
             let Some((store, memory)) = payload else {
                 return;
             };
-            let result = tokio::task::spawn_blocking(move || match memory {
+            let result = crate::runtime::Tokio::handle().spawn_blocking(move || match memory {
                 Some(memory) => store.save(&memory),
                 None => store.clear(),
             })
@@ -678,7 +734,7 @@ impl PlaybackController {
 
     fn persistence_payload(
         &self,
-        cx: &gpui::App,
+        cx: &gpui_kit::App,
     ) -> Option<(PlaybackMemoryStore, Option<PlaybackMemory>)> {
         let store = self.memory_store.clone()?;
         let session = cx.global::<SessionStore>().current()?;
@@ -713,7 +769,7 @@ impl PlaybackController {
         }
     }
 
-    fn sign_out(&mut self, cx: &mut gpui::Context<Self>) {
+    fn sign_out(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.stop_playback(cx);
         cx.emit(PlaybackEvent::AuthenticationRequired);
     }
@@ -722,7 +778,7 @@ impl PlaybackController {
         &mut self,
         track: TrackResponse,
         generation: u64,
-        cx: &mut gpui::Context<Self>,
+        cx: &mut gpui_kit::Context<Self>,
     ) {
         let api = match library_api(cx) {
             Ok(api) => api,
@@ -734,10 +790,20 @@ impl PlaybackController {
             }
         };
         let track_id = track.id.clone();
-        let request = Tokio::spawn(
-            cx,
-            async move { ensure_cached_audio(&api, &track_id).await },
-        );
+        let online_info = track.online.clone();
+        let request_info = online_info.clone();
+        let request = Tokio::spawn(cx, async move {
+            if let Some(info) = request_info {
+                crate::services::online::ensure_cached(&info)
+                    .await
+                    .map(|cached| (cached.path, cached.trial))
+                    .map_err(ApiError::from)
+            } else {
+                ensure_cached_audio(&api, &track_id)
+                    .await
+                    .map(|path| (path, false))
+            }
+        });
         self.play_task = Some(cx.spawn(async move |this, cx| {
             let result = request.await;
             let Some(this) = this.upgrade() else {
@@ -749,11 +815,26 @@ impl PlaybackController {
                 }
                 controller.play_task = None;
                 match result {
-                    Ok(Ok(path)) => {
+                    Ok(Ok((path, trial))) => {
+                        controller.snapshot.trial = trial;
                         if let Err(error) = controller.open_player(&path, cx) {
                             log::error!("unable to start playback: {error}");
                             controller.snapshot.status = MediaPlaybackState::Paused;
                             controller.snapshot.error = Some(error.into());
+                        } else if trial {
+                            cx.emit(PlaybackEvent::TrialTrack);
+                        } else if let Some(info) = online_info.clone()
+                            && info.persist
+                        {
+                            let existing = crate::services::local::LocalStore::shared()
+                                .ok()
+                                .and_then(|store| store.online_track(info.song_id));
+                            if let Some(local) = existing {
+                                controller.update_current_track(local, cx);
+                                cx.emit(PlaybackEvent::LibraryChanged);
+                            } else {
+                                controller.persist_online_track(info, path.clone(), cx);
+                            }
                         }
                     }
                     Ok(Err(ApiError::AuthenticationRequired)) => {
@@ -777,7 +858,40 @@ impl PlaybackController {
         }));
     }
 
-    fn open_player(&mut self, path: &Path, cx: &mut gpui::Context<Self>) -> Result<(), String> {
+    /// Copies a downloaded track into the managed library after playback has
+    /// already started, so cover and lyric requests cannot delay the audio.
+    fn persist_online_track(
+        &mut self,
+        info: crate::services::api::OnlineTrackInfo,
+        path: PathBuf,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        let expected_id = format!("online-{}", info.song_id);
+        let request = Tokio::spawn(cx, async move {
+            let service = crate::services::online::shared();
+            service
+                .persist_cached(&info, &path, service.is_liked(info.song_id))
+                .await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.update(cx, |controller, cx| {
+                let Ok(Ok(local)) = result else {
+                    return;
+                };
+                if controller.playing_track_id.as_deref() == Some(expected_id.as_str()) {
+                    controller.update_current_track(local, cx);
+                    cx.emit(PlaybackEvent::LibraryChanged);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_player(&mut self, path: &Path, cx: &mut gpui_kit::Context<Self>) -> Result<(), String> {
         let source = AudioSource::from_path(path).map_err(|error| error.to_string())?;
         let options = AudioPlayerOptions {
             autoplay: self.autoplay_on_open && self.pending_seek_position.is_none(),
@@ -834,17 +948,16 @@ impl PlaybackController {
                     {
                         let autoplay = controller.autoplay_on_open;
                         if let Err(error) = player.update(cx, |player, cx| {
-                            player.seek_to(position, gpui_media::SeekMode::Accurate, cx)?;
+                            player.seek_to(position, crate::audio::SeekMode::Accurate, cx)?;
                             if autoplay {
                                 player.play(cx)?;
                             }
-                            Ok::<_, gpui_media::MediaError>(())
+                            Ok::<_, crate::audio::MediaError>(())
                         }) {
                             log::warn!("unable to restore playback position: {error}");
                         }
                     }
                 }
-                _ => {}
             }
             controller.schedule_persist(cx);
             controller.publish_mpris();
@@ -868,8 +981,12 @@ impl PlaybackController {
         &mut self,
         track: &TrackResponse,
         generation: u64,
-        cx: &mut gpui::Context<Self>,
+        cx: &mut gpui_kit::Context<Self>,
     ) {
+        if let Some(info) = track.online.clone() {
+            self.load_online_assets(info, generation, cx);
+            return;
+        }
         let Ok(api) = library_api(cx) else {
             return;
         };
@@ -936,11 +1053,65 @@ impl PlaybackController {
             });
         }));
     }
+
+    fn load_online_assets(
+        &mut self,
+        info: crate::services::api::OnlineTrackInfo,
+        generation: u64,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        let artwork_key = format!("online-{}", info.song_id);
+        let request = Tokio::spawn(cx, async move {
+            let artwork = match info.cover_url.as_deref() {
+                // The now-playing view draws the cover at a few hundred px.
+                // Decoding the original CDN artwork (often 1000–2000 px)
+                // would keep several MiB per played track in GPUI's asset
+                // cache for the rest of the session.
+                Some(url) => crate::services::online::fetch_cover(
+                    &crate::services::online::sized_cover_url(url, 600),
+                )
+                .await
+                .ok(),
+                None => None,
+            };
+            let lyrics = crate::services::online::fetch_lyrics(info.song_id)
+                .await
+                .ok()
+                .filter(|text| !text.trim().is_empty());
+            (artwork, lyrics)
+        });
+        self.metadata_task = Some(cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.update(cx, |controller, cx| {
+                if controller.play_generation != generation {
+                    return;
+                }
+                controller.metadata_task = None;
+                match result {
+                    Ok((artwork, lyrics)) => {
+                        if let Some((content_type, bytes)) = artwork {
+                            controller.snapshot.track.artwork =
+                                ArtworkFile::from_bytes(bytes, &content_type, &artwork_key);
+                        }
+                        if let Some(lyrics) = lyrics {
+                            controller.snapshot.track.lyrics = LyricsDocument::parse(Some(&lyrics));
+                        }
+                    }
+                    Err(error) => log::warn!("online now-playing metadata task failed: {error}"),
+                }
+                controller.publish_mpris();
+                cx.notify();
+            });
+        }));
+    }
 }
 
 #[cfg(target_os = "linux")]
 fn start_mpris(
-    cx: &mut gpui::Context<PlaybackController>,
+    cx: &mut gpui_kit::Context<PlaybackController>,
 ) -> (Option<mpris::MprisBridge>, Option<Task<()>>) {
     match mpris::MprisBridge::start(&PlaybackState::empty()) {
         Ok(bridge) => {

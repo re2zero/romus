@@ -1,10 +1,19 @@
-[linux]
-# Linux only. "inline" shows window buttons; "hidden" hides them. Restart to apply.
-titlebar = "inline"
+# UI language: "auto" follows the system locale, or force "en" / "zh-CN".
+# 界面语言："auto" 跟随系统，也可强制指定 "en" 或 "zh-CN"。
+language = "auto"
+
+# Color scheme: "auto" follows the DTK/system palette, or force "light" / "dark".
+# 配色："auto" 跟随 DTK/系统，也可强制指定 "light" 或 "dark"。
+theme = "auto"
+
+[online]
+# Hide NetEase tracks that need a membership the current account does not have.
+# 隐藏当前账号无权限播放的网易云 VIP 歌曲。
+hide_unplayable_vip = true
 
 [logging]
 directory = "~/.local/state/romus/logs"
-filter = "info,gpui::window=off,wgpu=error,blade_graphics=error,naga=error,zbus=error,sum_tree=error,tracing::span=error,gpui_media::startup=debug,gpui_media::decv_frame=debug,gpui_media::frame_drop=debug"
+filter = "info,gpui_kit::window=off,wgpu=error,blade_graphics=error,naga=error,zbus=error,sum_tree=error,tracing::span=error,romus=debug"
 max_file_size_bytes = 10485760
 retained_files = 7
 console = true

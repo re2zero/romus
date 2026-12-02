@@ -8,54 +8,83 @@ use super::{AudioMetadata, EmbeddedArtwork, clean_text, year_part};
 pub(super) fn read_id3v2_metadata(
     mut file: File,
     header: [u8; 10],
+    include_artwork: bool,
 ) -> std::io::Result<AudioMetadata> {
     let version = header[3];
     if !(3..=4).contains(&version) {
         return Ok(AudioMetadata::default());
     }
-    let tag_size = synchsafe_u32(&header[6..10]).min(16 * 1024 * 1024);
-    let mut data = vec![0_u8; tag_size as usize];
+    let tag_size = synchsafe_u32(&header[6..10]).min(16 * 1024 * 1024) as u64;
+    let tag_end = 10 + tag_size;
     file.seek(SeekFrom::Start(10))?;
-    file.read_exact(&mut data)?;
 
-    let mut offset = 0;
+    let mut offset = 10_u64;
     let mut metadata = AudioMetadata::default();
-    while offset + 10 <= data.len() {
-        let frame_id = &data[offset..offset + 4];
+    while offset + 10 <= tag_end {
+        let mut frame_header = [0_u8; 10];
+        if file.read_exact(&mut frame_header).is_err() {
+            break;
+        }
+        let frame_id = &frame_header[..4];
         if frame_id.iter().all(|byte| *byte == 0) {
             break;
         }
         let size = if version == 4 {
-            synchsafe_u32(&data[offset + 4..offset + 8])
+            synchsafe_u32(&frame_header[4..8])
         } else {
             u32::from_be_bytes([
-                data[offset + 4],
-                data[offset + 5],
-                data[offset + 6],
-                data[offset + 7],
+                frame_header[4],
+                frame_header[5],
+                frame_header[6],
+                frame_header[7],
             ])
         } as usize;
         offset += 10;
-        if size == 0 || offset + size > data.len() {
+        if size == 0 || offset + size as u64 > tag_end {
             break;
         }
         match frame_id {
-            b"TIT2" => metadata.title = decode_text_frame(&data[offset..offset + size]),
-            b"TPE1" => metadata.artist = decode_text_frame(&data[offset..offset + size]),
-            b"TALB" => metadata.album = decode_text_frame(&data[offset..offset + size]),
-            b"TDRC" | b"TYER" => {
-                metadata.year =
-                    decode_text_frame(&data[offset..offset + size]).map(|value| year_part(&value));
+            b"APIC" => {
+                metadata.artwork_present = true;
+                if include_artwork {
+                    let mut data = vec![0_u8; size];
+                    if file.read_exact(&mut data).is_err() {
+                        break;
+                    }
+                    metadata.artwork = decode_attached_picture(&data);
+                } else {
+                    file.seek(SeekFrom::Current(size as i64))?;
+                }
             }
-            b"USLT" => metadata.lyrics = decode_unsynchronized_lyrics(&data[offset..offset + size]),
-            b"TXXX" => apply_id3_user_text(&mut metadata, &data[offset..offset + size]),
-            b"APIC" => metadata.artwork = decode_attached_picture(&data[offset..offset + size]),
-            _ => {}
+            b"TIT2" | b"TPE1" | b"TALB" | b"TDRC" | b"TYER" | b"USLT" | b"TXXX" => {
+                let mut data = vec![0_u8; size];
+                if file.read_exact(&mut data).is_err() {
+                    break;
+                }
+                read_text_frame(&mut metadata, frame_id, &data);
+            }
+            _ => {
+                file.seek(SeekFrom::Current(size as i64))?;
+            }
         }
-        offset += size;
+        offset += size as u64;
     }
 
     Ok(metadata)
+}
+
+fn read_text_frame(metadata: &mut AudioMetadata, frame_id: &[u8], data: &[u8]) {
+    match frame_id {
+        b"TIT2" => metadata.title = decode_text_frame(data),
+        b"TPE1" => metadata.artist = decode_text_frame(data),
+        b"TALB" => metadata.album = decode_text_frame(data),
+        b"TDRC" | b"TYER" => {
+            metadata.year = decode_text_frame(data).map(|value| year_part(&value));
+        }
+        b"USLT" => metadata.lyrics = decode_unsynchronized_lyrics(data),
+        b"TXXX" => apply_id3_user_text(metadata, data),
+        _ => {}
+    }
 }
 
 fn decode_attached_picture(data: &[u8]) -> Option<EmbeddedArtwork> {

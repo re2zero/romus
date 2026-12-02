@@ -10,8 +10,8 @@ pub use auth::UserIdentity;
 pub use http::{ApiError, BinaryMetadata, BinaryResponse, ByteRange};
 pub use library::{
     AlbumPageResponse, AlbumResponse, ArtistPageResponse, ArtistResponse, ArtworkResponse,
-    BrowseQuery, GenrePageResponse, GenreResponse, LyricsResponse, PageQuery, PatchAlbumRequest,
-    PatchArtistRequest, PatchTrackMetadataRequest, ReplaceLyricsRequest,
+    BrowseQuery, GenrePageResponse, GenreResponse, LyricsResponse, OnlineTrackInfo, PageQuery,
+    PatchAlbumRequest, PatchArtistRequest, PatchTrackMetadataRequest, ReplaceLyricsRequest,
     ReplaceTrackMetadataRequest, TrackCredit, TrackMetadataResponse, TrackPageResponse, TrackQuery,
     TrackResponse,
 };

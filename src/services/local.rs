@@ -10,10 +10,12 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    audio_metadata::{AudioMetadata, EmbeddedArtwork, read_audio_duration, read_audio_metadata},
+    audio_metadata::{
+        AudioMetadata, EmbeddedArtwork, read_audio_duration, read_audio_metadata_with_artwork,
+    },
     services::api::{
-        AlbumResponse, ApiError, ArtistResponse, PlaylistDetailResponse, PlaylistItemResponse,
-        PlaylistResponse, TrackCredit, TrackMetadataResponse, TrackResponse,
+        AlbumResponse, ApiError, ArtistResponse, OnlineTrackInfo, PlaylistDetailResponse,
+        PlaylistItemResponse, PlaylistResponse, TrackCredit, TrackMetadataResponse, TrackResponse,
     },
     utils::atomic_write,
 };
@@ -50,6 +52,17 @@ struct LocalTrackRecord {
     favorite: bool,
     #[serde(default)]
     metadata: MetadataOverrides,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    online: Option<LocalOnlineRecord>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct LocalOnlineRecord {
+    song_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    album_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cover_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -129,6 +142,7 @@ impl LocalStore {
                 added_at: now_seconds(),
                 favorite: false,
                 metadata: MetadataOverrides::default(),
+                online: None,
             });
             added += 1;
         }
@@ -151,15 +165,18 @@ impl LocalStore {
     }
 
     pub fn track_path(&self, id: &str) -> Result<PathBuf, ApiError> {
-        Ok(self.resolved_track(id)?.record.path)
+        Ok(self.record(id)?.path)
     }
 
     pub fn track_artwork(&self, id: &str) -> Result<EmbeddedArtwork, ApiError> {
         if let Some(artwork) = self.artwork("track", id)? {
             return Ok(artwork);
         }
-        self.resolved_track(id)?
-            .metadata
+        // Only the requested file is parsed for its artwork instead of
+        // re-reading the embedded covers of the whole library.
+        let record = self.record(id)?;
+        read_audio_metadata_with_artwork(&record.path, true)
+            .map_err(io_error)?
             .artwork
             .ok_or_else(|| not_found("artwork"))
     }
@@ -239,7 +256,12 @@ impl LocalStore {
             track_number: track.response.track_number,
             disc_number: track.response.disc_number,
             release_year: track.response.release_year,
-            lyrics: track.record.metadata.lyrics.or(track.metadata.lyrics),
+            lyrics: track
+                .record
+                .metadata
+                .lyrics
+                .or_else(|| crate::domain::track::read_sidecar_lyrics(&track.record.path))
+                .or(track.metadata.lyrics),
             updated_at: track.response.updated_at,
         })
     }
@@ -287,6 +309,96 @@ impl LocalStore {
         self.save_locked(&data)?;
         drop(data);
         self.track(id)
+    }
+
+    /// Returns the local row already imported for a NetEase song.
+    pub fn online_track(&self, song_id: i64) -> Option<TrackResponse> {
+        self.resolved_tracks()
+            .ok()?
+            .into_iter()
+            .find(|track| {
+                track
+                    .record
+                    .online
+                    .as_ref()
+                    .is_some_and(|online| online.song_id == song_id)
+            })
+            .map(|track| track.response)
+    }
+
+    /// Registers a downloaded NetEase track in the local library. Existing rows
+    /// for the same song are reused so repeated plays do not duplicate entries.
+    pub fn import_online_track(
+        &self,
+        path: PathBuf,
+        info: &OnlineTrackInfo,
+        favorite: bool,
+        lyrics: Option<String>,
+        artwork: Option<(String, Vec<u8>)>,
+    ) -> Result<TrackResponse, ApiError> {
+        if !path.is_file() || !is_supported_audio(&path) {
+            return Err(ApiError::InvalidResponse(
+                "the downloaded online audio file is unavailable".to_owned(),
+            ));
+        }
+        let path = path.canonicalize().unwrap_or(path);
+        let id = track_id(&path);
+        {
+            let mut data = self.write()?;
+            if let Some(record) = data.tracks.iter_mut().find(|track| {
+                track
+                    .online
+                    .as_ref()
+                    .is_some_and(|online| online.song_id == info.song_id)
+            }) {
+                record.path = path.clone();
+                record.favorite |= favorite;
+                fill_online_metadata(record, info, lyrics);
+                record.online = Some(LocalOnlineRecord {
+                    song_id: info.song_id,
+                    album_id: info.album_id,
+                    cover_url: info.cover_url.clone(),
+                });
+            } else if let Some(record) = data
+                .tracks
+                .iter_mut()
+                .find(|track| same_path(&track.path, &path))
+            {
+                record.favorite |= favorite;
+                fill_online_metadata(record, info, lyrics);
+                record.online = Some(LocalOnlineRecord {
+                    song_id: info.song_id,
+                    album_id: info.album_id,
+                    cover_url: info.cover_url.clone(),
+                });
+            } else {
+                data.tracks.push(LocalTrackRecord {
+                    path: path.clone(),
+                    added_at: now_seconds(),
+                    favorite,
+                    metadata: MetadataOverrides {
+                        title: info.title.clone(),
+                        artist: info.artist.clone(),
+                        album_artist: info.artist.clone(),
+                        album: info.album.clone(),
+                        lyrics,
+                        ..Default::default()
+                    },
+                    online: Some(LocalOnlineRecord {
+                        song_id: info.song_id,
+                        album_id: info.album_id,
+                        cover_url: info.cover_url.clone(),
+                    }),
+                });
+            }
+            self.save_locked(&data)?;
+        }
+        if let Some((content_type, bytes)) = artwork
+            && let Err(error) = self.set_artwork("track", &id, &content_type, bytes)
+        {
+            log::warn!("unable to store downloaded online artwork: {error}");
+        }
+        self.track(&id)
     }
 
     pub fn delete_track(&self, id: &str) -> Result<(), ApiError> {
@@ -683,11 +795,25 @@ impl LocalStore {
         Ok(self.playlist(playlist_id)?.items)
     }
 
-    fn resolved_track(&self, id: &str) -> Result<ResolvedTrack, ApiError> {
-        self.resolved_tracks()?
-            .into_iter()
-            .find(|track| track.response.id == id)
+    fn record(&self, id: &str) -> Result<LocalTrackRecord, ApiError> {
+        self.read()?
+            .tracks
+            .iter()
+            .find(|record| track_id(&record.path) == id)
+            .cloned()
             .ok_or_else(|| not_found("track"))
+    }
+
+    fn resolved_track(&self, id: &str) -> Result<ResolvedTrack, ApiError> {
+        let mut track = resolve_track(self.record(id)?);
+        if self
+            .read()?
+            .artwork
+            .contains_key(&artwork_key("track", &track.response.id))
+        {
+            track.response.has_artwork = true;
+        }
+        Ok(track)
     }
 
     fn resolved_tracks(&self) -> Result<Vec<ResolvedTrack>, ApiError> {
@@ -766,7 +892,9 @@ impl From<MetadataUpdate> for MetadataOverrides {
 }
 
 fn resolve_track(record: LocalTrackRecord) -> ResolvedTrack {
-    let metadata = read_audio_metadata(&record.path).unwrap_or_default();
+    // Listings only need to know whether artwork exists; the bytes are loaded
+    // on demand by `track_artwork` when a cover is actually displayed.
+    let metadata = read_audio_metadata_with_artwork(&record.path, false).unwrap_or_default();
     let fallback_title = record
         .path
         .file_stem()
@@ -796,14 +924,26 @@ fn resolve_track(record: LocalTrackRecord) -> ResolvedTrack {
         .album
         .clone()
         .or_else(|| metadata.album.clone());
+    let title = record
+        .metadata
+        .title
+        .clone()
+        .or_else(|| metadata.title.clone())
+        .or(Some(fallback_title));
+    let duration_ms = read_audio_duration(&record.path);
+    let online = record.online.as_ref().map(|online| OnlineTrackInfo {
+        song_id: online.song_id,
+        album_id: online.album_id,
+        title: title.clone(),
+        artist: artist.clone(),
+        album: album.clone(),
+        duration_ms,
+        cover_url: online.cover_url.clone(),
+        persist: true,
+    });
     let response = TrackResponse {
         id: track_id(&record.path),
-        title: record
-            .metadata
-            .title
-            .clone()
-            .or_else(|| metadata.title.clone())
-            .or(Some(fallback_title)),
+        title,
         artist_id: artist.as_deref().map(artist_id),
         album_id: album
             .as_deref()
@@ -827,7 +967,7 @@ fn resolve_track(record: LocalTrackRecord) -> ResolvedTrack {
             .as_ref()
             .map(|value| value.len() as i64)
             .unwrap_or(0),
-        duration_ms: read_audio_duration(&record.path),
+        duration_ms,
         sample_rate: None,
         channel_count: None,
         bit_depth: None,
@@ -838,7 +978,7 @@ fn resolve_track(record: LocalTrackRecord) -> ResolvedTrack {
             .map(|value| value.as_millis() as i64)
             .unwrap_or(created_at),
         favorite: record.favorite,
-        has_artwork: metadata.artwork.is_some(),
+        has_artwork: metadata.artwork.is_some() || metadata.artwork_present,
         credits: artist_name_credit(
             record
                 .metadata
@@ -846,11 +986,34 @@ fn resolve_track(record: LocalTrackRecord) -> ResolvedTrack {
                 .as_deref()
                 .or(metadata.artist.as_deref()),
         ),
+        online,
     };
     ResolvedTrack {
         record,
         metadata,
         response,
+    }
+}
+
+fn fill_online_metadata(
+    record: &mut LocalTrackRecord,
+    info: &OnlineTrackInfo,
+    lyrics: Option<String>,
+) {
+    if record.metadata.title.is_none() {
+        record.metadata.title = info.title.clone();
+    }
+    if record.metadata.artist.is_none() {
+        record.metadata.artist = info.artist.clone();
+    }
+    if record.metadata.album_artist.is_none() {
+        record.metadata.album_artist = info.artist.clone();
+    }
+    if record.metadata.album.is_none() {
+        record.metadata.album = info.album.clone();
+    }
+    if let Some(lyrics) = lyrics {
+        record.metadata.lyrics = Some(lyrics);
     }
 }
 

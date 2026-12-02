@@ -76,22 +76,23 @@ impl PlayQueue {
         self.unified_album_name()
     }
 
+    /// Replaces the queue and starts at `start`.
+    ///
+    /// The shuffle mode is owned by the queue itself, so pressing play in a
+    /// list must not silently turn a previously selected shuffle mode off.
     pub fn play_from(
         &mut self,
         tracks: Vec<TrackResponse>,
         start: usize,
-        shuffle: bool,
         origin: Option<QueueOrigin>,
     ) {
         if tracks.is_empty() {
             self.clear();
-            self.shuffle = shuffle;
             return;
         }
         let start = start.min(tracks.len() - 1);
-        self.shuffle = shuffle;
         self.origin = origin;
-        if shuffle {
+        if self.shuffle {
             let current = tracks[start].clone();
             let mut rest = tracks
                 .into_iter()
@@ -145,7 +146,7 @@ impl PlayQueue {
             return;
         }
         if self.index.is_none() {
-            self.play_from(tracks, 0, false, None);
+            self.play_from(tracks, 0, None);
             return;
         }
         for track in &tracks {
@@ -168,7 +169,7 @@ impl PlayQueue {
             return;
         }
         if self.index.is_none() {
-            self.play_from(tracks, 0, false, None);
+            self.play_from(tracks, 0, None);
             return;
         }
         for track in &tracks {
@@ -298,6 +299,9 @@ impl PlayQueue {
         if !self.shuffle {
             return;
         }
+        // The UI exposes four exclusive modes, so enabling shuffle must not
+        // leave a repeat mode active that no menu entry could represent.
+        self.repeat = RepeatMode::Off;
         let Some(index) = self.index else {
             shuffle_items(&mut self.items);
             return;
@@ -309,6 +313,9 @@ impl PlayQueue {
 
     pub fn cycle_repeat(&mut self) {
         self.repeat = self.repeat.next();
+        if self.repeat != RepeatMode::Off {
+            self.shuffle = false;
+        }
     }
 
     fn remove_at(&mut self, index: usize) {
@@ -418,5 +425,80 @@ fn fisher_yates(len: usize, seed: &mut u64, mut swap: impl FnMut(usize, usize)) 
             .wrapping_add(0xBF58_476D_1CE4_E5B9);
         let other = (*seed as usize) % (index + 1);
         swap(index, other);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: &str) -> TrackResponse {
+        TrackResponse {
+            id: id.to_owned(),
+            title: Some(id.to_owned()),
+            artist_id: None,
+            album_id: None,
+            album_artist_id: None,
+            artist: None,
+            album_artist: None,
+            album: None,
+            genre: None,
+            composer: None,
+            track_number: None,
+            disc_number: None,
+            release_year: None,
+            content_type: "audio/mpeg".into(),
+            container: "mp3".into(),
+            codec: "mp3".into(),
+            size_bytes: 0,
+            duration_ms: None,
+            sample_rate: None,
+            channel_count: None,
+            bit_depth: None,
+            created_at: 0,
+            updated_at: 0,
+            favorite: false,
+            has_artwork: false,
+            credits: Vec::new(),
+            online: None,
+        }
+    }
+
+    #[test]
+    fn playing_a_list_keeps_the_selected_shuffle_mode() {
+        let mut queue = PlayQueue {
+            shuffle: true,
+            ..Default::default()
+        };
+        queue.play_from(vec![track("a"), track("b"), track("c")], 0, None);
+        assert!(queue.shuffle, "play_from must not clear the shuffle mode");
+        assert_eq!(queue.items.len(), 3);
+        assert_eq!(queue.current().map(|track| track.id.as_str()), Some("a"));
+    }
+
+    #[test]
+    fn playing_a_list_keeps_the_selected_repeat_mode() {
+        let mut queue = PlayQueue {
+            repeat: RepeatMode::All,
+            ..Default::default()
+        };
+        queue.play_from(vec![track("a"), track("b")], 1, None);
+        assert_eq!(queue.repeat, RepeatMode::All);
+        assert_eq!(queue.current().map(|track| track.id.as_str()), Some("b"));
+    }
+
+    #[test]
+    fn shuffle_and_repeat_modes_stay_exclusive() {
+        let mut queue = PlayQueue {
+            repeat: RepeatMode::All,
+            ..Default::default()
+        };
+        queue.toggle_shuffle();
+        assert!(queue.shuffle);
+        assert_eq!(queue.repeat, RepeatMode::Off);
+
+        queue.cycle_repeat();
+        assert_eq!(queue.repeat, RepeatMode::All);
+        assert!(!queue.shuffle);
     }
 }

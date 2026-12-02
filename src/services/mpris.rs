@@ -46,7 +46,7 @@ impl MprisSnapshot {
     fn from_playback(playback: &PlaybackState) -> Self {
         let playback_status = if playback.is_playing() {
             "Playing"
-        } else if matches!(playback.status, gpui_media::PlaybackState::Ended) {
+        } else if matches!(playback.status, crate::audio::PlaybackState::Ended) {
             "Stopped"
         } else {
             "Paused"

@@ -1,5 +1,5 @@
-use gpui::SharedString;
-use gpui_media::{PlaybackState as MediaPlaybackState, PlaybackTimeline};
+use gpui_kit::SharedString;
+use crate::audio::{PlaybackState as MediaPlaybackState, PlaybackTimeline};
 
 use super::track::TrackInfo;
 
@@ -11,6 +11,8 @@ pub struct PlaybackState {
     pub volume: f64,
     pub track: TrackInfo,
     pub error: Option<SharedString>,
+    /// NetEase only served a short preview for this track in the current session.
+    pub trial: bool,
 }
 
 impl PlaybackState {
@@ -22,6 +24,7 @@ impl PlaybackState {
             volume: 1.,
             track,
             error: None,
+            trial: false,
         }
     }
 
@@ -33,6 +36,7 @@ impl PlaybackState {
             volume: 1.,
             track: TrackInfo::empty(),
             error: None,
+            trial: false,
         }
     }
 

@@ -75,6 +75,32 @@ pub struct TrackResponse {
     pub has_artwork: bool,
     #[serde(default)]
     pub credits: Vec<TrackCredit>,
+    /// Present when this row belongs to NetEase rather than a file on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online: Option<OnlineTrackInfo>,
+}
+
+/// Metadata carried by an online row through the queue and playback state.
+///
+/// `persist` means the row came from a collected playlist or the liked list, so
+/// playing it should download it into the local library.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct OnlineTrackInfo {
+    pub song_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub persist: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

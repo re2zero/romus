@@ -1,7 +1,7 @@
 use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
-use gpui::Global;
+use gpui_kit::Global;
 use serde::{Deserialize, Serialize};
 
 use crate::services::api::{ApiError, UserIdentity};

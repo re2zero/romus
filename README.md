@@ -1,92 +1,113 @@
-# GPUI Apple Music Demo
+# Romus
 
-一个有点像 Apple Music、既能作为本地音乐播放器使用，也负责展示“哇，GPUI 还能这样？”的 demo。
+一个基于 GPUI 与 DTK 的本地/在线音乐播放器，界面使用 [dtk-gpui](https://github.com/re2zero/dtk-gpui) v0.1.1 控件库实现。
 
-An Apple Music-ish local player demo whose other job is to make people say, “Wait, GPUI can do that?”
-
-![Fullscreen now playing view](screenshots/2.png)
-
-![Library and lyrics view](screenshots/1.png)
+A local and online music player built with [gpui-kit](https://crates.io/crates/gpui-kit) and the [dtk-gpui](https://github.com/re2zero/dtk-gpui) v0.1.1 widget library.
 
 ## 中文
 
-这是一个用我 fork 的 [GPUI](https://github.com/cradiy/gpui) 写的 Apple Music 风格 demo。它现在也是一个完整的本地音乐播放器：能管理本地曲库和播放列表，播放音乐，读取元数据、封面与歌词，同时保留了一些挺唬人的动效。
+Romus 是一个面向 Linux 桌面的音乐播放器：本地曲库、播放列表和播放状态保存在本机，同时可选接入网易云音乐，浏览发现页、歌单和收藏内容。窗口框架、标题栏、侧边栏、按钮、滑块与对话框全部由 DTK 控件绘制，并跟随系统的浅色/深色配色和字号设置。
 
-我写它主要是为了展示 GPUI 在桌面 UI、媒体播放和动态视觉效果上的能力，同时验证我在 fork 中增加和改进的功能，可以在一个真实一点、好看一点的场景里一起工作。
+### 功能
 
-### 现在能演示什么
-
-- Apple Music 风格的窗口布局、玻璃侧边栏和播放控制条
-- 带封面取色与动态光晕的全屏 Now Playing 界面
-- 基于 `gpui_media` 的真实音频播放、进度与控制
-- 本地曲库、搜索、收藏、播放队列和播放列表管理
-- 内嵌元数据、封面和歌词解析
-- 普通逐行 LRC、带结束时间的 LRC，以及逐字歌词 UI
-- 歌词高亮、平滑滚动、长音节动效与间奏省略号
+- DTK 窗口框架、标题栏、侧边栏和播放控制条
+- 本地曲库、歌曲/专辑/艺术家浏览与搜索
+- 播放列表创建、重命名、删除，收藏（喜欢）与播放队列管理
+- 内嵌元数据、封面与 LRC 歌词解析（普通逐行 LRC 与带结束时间的 LRC）
+- Now Playing 页面：大封面、播放控制、可点击跳转的歌词
+- 播放队列与歌词侧边面板
 - Linux MPRIS 媒体状态，可被桌面面板和媒体键识别
-- 面向本地曲库的歌曲、歌手、专辑和播放列表搜索
+- 网易云音乐发现页、歌单、收藏歌单与喜欢的歌曲
+- 二维码登录与游客模式；试听歌曲会显示“试听”标记
+- 简体中文 / English 界面，可在设置中即时切换或跟随系统
+- 浅色、深色与跟随系统三种配色
 
 ### 运行
 
-当前支持 Linux、Windows 和 macOS。运行前需要安装可用的 Rust 工具链，以及 GPUI / `gpui_media` 在对应平台所需的系统环境。
+需要 Linux（X11 或 Wayland）、Rust 工具链，以及 GPUI 和音频输出所需的系统开发库。以 Debian/Deepin 为例：
 
 ```bash
+sudo apt install build-essential pkg-config libasound2-dev libfontconfig1-dev \
+    libwayland-dev libxkbcommon-dev libx11-xcb-dev
 cargo run --release
 ```
 
-启动后可以直接通过界面选择本地音频或歌词文件。程序记录原始文件路径，并将曲库、播放列表和其他播放器状态保存在本地。
+启动后通过界面导入本地音频或 LRC 文件。程序记录原始文件路径，并将曲库、播放列表和播放器状态保存在本地配置目录。
 
-Linux 默认显示右上角的内联窗口按钮。若使用平铺窗口管理器，可在 `~/.config/romus/config.toml` 中设置以下内容并重启，隐藏窗口按钮（不影响页面工具栏、Windows 或 macOS）：
+界面语言默认跟随系统（`LANGUAGE` / `LC_ALL` / `LC_MESSAGES` / `LANG`），也可以到 **设置 → 语言** 即时切换；选择会写回 `~/.config/romus/config.toml`。配色可在 **设置 → 外观** 或标题栏菜单中选择。
+
+### 依赖
+
+界面使用远端 git 依赖引入，并固定 revision 以保证可复现：
 
 ```toml
-[linux]
-titlebar = "hidden" # 默认 "inline"
+gpui-kit = "0.11.0"
+dtk-gpui = { git = "https://github.com/re2zero/dtk-gpui.git", rev = "002e2b41f5b957067000500789d54d11b6d79bfa" }
 ```
 
-### 项目定位
+音频播放与异步运行时分别由仓库内的 `src/audio`（cpal + symphonia）和 `src/runtime.rs`（Tokio 桥接）实现，不再依赖 gpui-fusion 的专用 crate。
 
-它依旧是一个用于展示 GPUI 桌面 UI、媒体播放和动态视觉效果的 demo，但曲库、搜索、播放队列、收藏和播放列表等核心功能已经按本地播放器完整实现。它不依赖账号或云端服务，歌曲仍保留在原路径，程序只在本地配置中记录曲库和播放列表信息。
+### 在线音乐
+
+在线音乐是可选功能。未登录时可以游客身份浏览发现页与歌单；部分歌曲只提供 30 秒试听，播放器会显示“试听”标记。登录后可同步喜欢的歌曲与收藏歌单。
+
+- 在线歌曲播放缓存：`~/.cache/romus/online`
+- 喜欢/收藏歌曲下载后的本地副本：`~/.local/share/romus/online`
+- 账号会话：`~/.config/romus/online.toml`（权限 0600）
 
 ## English
 
-This is an Apple Music-inspired demo built with [my GPUI fork](https://github.com/cradiy/gpui). It is also a complete local music player: it manages a local library and playlists, plays audio, reads metadata, artwork, and lyrics, and comes with enough motion and glow to look suspiciously confident.
+Romus is a Linux desktop music player. The local library, playlists, and playback state stay on the machine, while optional NetEase Cloud Music integration adds discovery, playlists, and saved content. The window frame, title bar, sidebar, buttons, sliders, and dialogs are drawn with DTK widgets and follow the system light/dark palette and font size.
 
-I built it to showcase what GPUI can do for desktop UI, media playback, and animated visual effects—and to exercise the features and improvements in my fork inside something more convincing than a rectangle named `example`.
+### Features
 
-### What it demonstrates
-
-- An Apple Music-like window, glass sidebar, and compact player bar
-- A fullscreen Now Playing view with artwork-driven animated glow
-- Real audio playback, progress, and controls powered by `gpui_media`
-- Local library, search, favorites, play queue, and playlist management
-- Embedded metadata, artwork, and lyric extraction
-- Line-timed LRC, LRC with explicit end times, and word-timed lyric UI
-- Lyric highlighting, smooth scrolling, long-syllable motion, and animated gap dots
+- DTK window frame, title bar, sidebar, and player bar
+- Local library with songs, albums, artists, and search
+- Playlist create/rename/delete, favorites, and play-queue management
+- Embedded metadata, artwork, and LRC lyrics (line-timed and end-time LRC)
+- Now Playing page with large artwork, transport controls, and click-to-seek lyrics
+- Play-queue and lyrics side panels
 - Linux MPRIS integration for desktop panels and media keys
-- Search across the local song, artist, album, and playlist library
+- NetEase Cloud Music discovery, playlists, saved playlists, and liked songs
+- QR-code sign-in and guest mode, with a “Trial” badge for preview-only tracks
+- English and Simplified Chinese UI, switchable in Settings or following the system locale
+- Light, dark, and follow-system color schemes
 
 ### Run it
 
-The demo supports Linux, Windows, and macOS. You will need a Rust toolchain and the platform-specific system environment required by GPUI and `gpui_media`.
+You need Linux (X11 or Wayland), a Rust toolchain, and the system development libraries required by GPUI and audio output. On Debian/Deepin:
 
 ```bash
+sudo apt install build-essential pkg-config libasound2-dev libfontconfig1-dev \
+    libwayland-dev libxkbcommon-dev libx11-xcb-dev
 cargo run --release
 ```
 
-After startup, use the interface to select local audio or lyric files. The player records the original file paths and keeps the library, playlists, and other player state locally.
+After startup, import local audio or LRC files through the interface. The player records the original file paths and keeps the library, playlists, and player state in the local config directory.
 
-On Linux, inline window buttons appear at the top right by default. To hide them, set `[linux]` → `titlebar = "hidden"` in `~/.config/romus/config.toml` and restart. Use `"inline"` to restore them. This does not affect page tools, Windows, or macOS.
+The UI language follows the system locale (`LANGUAGE` / `LC_ALL` / `LC_MESSAGES` / `LANG`) by default. Switch it live in **Settings → Language**; the choice is written back to `~/.config/romus/config.toml`. Change the color scheme in **Settings → Appearance** or from the title-bar menu.
 
-### Project scope
+### Dependencies
 
-It remains a demo for GPUI desktop UI, media playback, and animated visual effects, but its library, search, queue, favorites, and playlist features are fully implemented as a local player. It has no account or cloud dependency: songs stay at their original paths, while library and playlist information is recorded in local configuration.
+The UI is pulled in as a remote git dependency pinned to a revision for reproducible builds:
 
-## Android
+```toml
+gpui-kit = "0.11.0"
+dtk-gpui = { git = "https://github.com/re2zero/dtk-gpui.git", rev = "002e2b41f5b957067000500789d54d11b6d79bfa" }
+```
 
-See [Android build and run instructions](apps/android/README.md).
+Audio playback and the async runtime live in this repository (`src/audio` using cpal + symphonia, and `src/runtime.rs` as the Tokio bridge), so the app no longer depends on the gpui-fusion-specific crates.
+
+### Online music
+
+Online music is optional. Guest browsing covers discovery and playlists. Some tracks are limited to a 30-second preview and are marked “Trial”. Signing in syncs liked songs and saved playlists.
+
+- Online playback cache: `~/.cache/romus/online`
+- Local copies of liked/saved tracks: `~/.local/share/romus/online`
+- Account session: `~/.config/romus/online.toml` (mode 0600)
 
 ## License and credits
 
-本 demo 采用 [MIT License](LICENSE)，喜欢就拿去玩。要是你顺手又加了什么有意思的功能，记得回来告诉我。
+本项目采用 [MIT License](LICENSE)。
 
-This demo is available under the [MIT License](LICENSE). Fork it, tweak it, make it glow harder—and if you add something interesting, do come back and tell me.
+This project is available under the [MIT License](LICENSE).

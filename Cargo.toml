@@ -1,65 +1,80 @@
 [package]
 name = "gpui-apple-music-demo"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 readme = "README.md"
-description = "An Apple Music-inspired demo built to show off a GPUI fork"
+description = "A local/online music player rebuilt on GPUI Kit and the DTK widget library"
 
 [[bin]]
 name = "romus"
 path = "src/main.rs"
 
 [workspace]
-members = ["apps/android"]
 default-members = ["."]
 resolver = "3"
 
 [dependencies]
+# GPUI Kit 0.11（gpui-pre 内核 + gpui-base + gpui-component）与 DTK 控件库。
+# dtk-gpui v0.1.1 以远端 git 依赖引入（固定 rev，保证可复现）。
+gpui-kit = "0.11.0"
+dtk-gpui = { git = "https://github.com/re2zero/dtk-gpui.git", rev = "002e2b41f5b957067000500789d54d11b6d79bfa" }
+
 anyhow = "1"
 async-channel = "2.5"
+cpal = "0.18.2"
 dirs = "7"
 flexi_logger = { version = "0.31", features = ["colors"] }
 
-gpui = { git = "https://github.com/cradiy/gpui-fusion.git", rev = "d6c84124af8775db003b17c6393c3e38e1097ac5" }
-gpui_effects = { git = "https://github.com/cradiy/gpui-fusion.git", rev = "d6c84124af8775db003b17c6393c3e38e1097ac5" }
-gpui_icons = { git = "https://github.com/cradiy/gpui-fusion.git", rev = "d6c84124af8775db003b17c6393c3e38e1097ac5", features = [
-  "lucide-editing",
-  "lucide-files",
-  "lucide-media",
-  "lucide-misc",
-] }
-gpui_tokio = { git = "https://github.com/cradiy/gpui-fusion.git", rev = "d6c84124af8775db003b17c6393c3e38e1097ac5" }
-uic = { git = "https://github.com/cradiy/gpui-fusion.git", rev = "d6c84124af8775db003b17c6393c3e38e1097ac5" }
-gpui_media = { git = "https://github.com/cradiy/gpui-fusion.git", rev = "d6c84124af8775db003b17c6393c3e38e1097ac5", default-features = false, features = [
-  "audio",
-] }
-gpui_platform = { git = "https://github.com/cradiy/gpui-fusion.git", rev = "d6c84124af8775db003b17c6393c3e38e1097ac5", features = ["wayland", "x11"] }
-
+libc = "0.2"
 log = "0.4"
 symphonia = { version = "0.6.0", default-features = false, features = [
   "all-codecs",
   "all-meta",
   "all-formats",
 ] }
+# NetEase online music protocol (WEAPI/EAPI/XEAPI)
+reqwest = { version = "0.13.5", default-features = false, features = [
+  "form",
+  "json",
+  "rustls",
+  "system-proxy",
+] }
+aes = "0.8.4"
+aes-gcm = "0.10.3"
+base64 = "0.22.1"
+flate2 = "1.1.10"
+image = { version = "0.25.10", default-features = false, features = [
+  "jpeg",
+  "png",
+  "webp",
+] }
+hmac = "0.12.1"
+md-5 = "0.10.6"
+num-bigint = "0.4.6"
+qrcode = { version = "0.14.1", default-features = false }
+rand = "0.8.5"
+sha2 = "0.10.9"
+thiserror = "2"
+x25519-dalek = "2.0.1"
 rust-embed = { version = "8.12.0", features = ["include-exclude"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1.53.1", features = ["fs", "io-util", "macros", "sync"] }
+tokio = { version = "1.53.1", features = [
+  "fs",
+  "io-util",
+  "macros",
+  "rt",
+  "rt-multi-thread",
+  "sync",
+  "time",
+] }
 toml = "1.1"
+toml_edit = "0.25"
 uuid = { version = "1.24.0", features = ["v4"] }
 
 [dev-dependencies]
-gpui = { git = "https://github.com/cradiy/gpui-fusion.git", rev = "d6c84124af8775db003b17c6393c3e38e1097ac5", features = ["test-support"] }
 tempfile = "3"
-
-[target.'cfg(target_os = "windows")'.dependencies]
-raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = [
-  "Win32_Foundation",
-  "Win32_Graphics_Dwm",
-  "Win32_Storage_FileSystem",
-] }
 
 [profile.dev.package]
 cosmic-text = { opt-level = 3 }
@@ -77,13 +92,3 @@ smol_str = { opt-level = 3 }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5.19"
-
-# 本地补丁：恢复 fork 中被删除的 X11 后端（见 ../gpui-fusion-x11）
-[patch."https://github.com/cradiy/gpui-fusion.git"]
-gpui = { path = "../gpui-fusion-x11/crates/gpui" }
-gpui_platform = { path = "../gpui-fusion-x11/crates/gpui_platform" }
-gpui_effects = { path = "../gpui-fusion-x11/crates/gpui_effects" }
-gpui_icons = { path = "../gpui-fusion-x11/crates/gpui_icons" }
-gpui_tokio = { path = "../gpui-fusion-x11/crates/gpui_tokio" }
-gpui_media = { path = "../gpui-fusion-x11/crates/gpui_media" }
-uic = { path = "../gpui-fusion-x11/uic" }

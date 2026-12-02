@@ -1,12 +1,15 @@
 [Desktop Entry]
 Type=Application
 Name=Romus
-Name[zh_CN]=Romus 音乐播放器
-Comment=Apple Music-inspired local music player built with GPUI
-Comment[zh_CN]=用 GPUI 打造的 Apple Music 风格本地音乐播放器
+GenericName=Music
+GenericName[zh_CN]=音乐
+Comment=Local and online music player built with GPUI and DTK
+Comment[zh_CN]=基于 GPUI 与 DTK 的本地/在线音乐播放器
 Exec=romus
-Icon=multimedia-player
+Icon=romus
 Terminal=false
 Categories=AudioVideo;Audio;Player;
+Keywords=music;player;audio;netease;
+Keywords[zh_CN]=音乐;播放器;音频;网易云;
 StartupNotify=true
 StartupWMClass=romus

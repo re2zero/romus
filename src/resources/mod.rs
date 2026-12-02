@@ -1,3 +1,4 @@
 pub mod assets;
-mod icons;
-pub use icons::RomusIcons;
+
+/// Path of the application logo inside the embedded asset bundle.
+pub const APP_ICON: &str = "icons/romus.svg";

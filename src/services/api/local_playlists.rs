@@ -87,7 +87,13 @@ impl PlaylistsApi {
             .store
             .artwork("playlist", playlist_id)?
             .ok_or_else(not_found)?;
-        Ok((artwork.mime_type, artwork.data))
+        // Covers are drawn at 16–166 px. Serving the user's original upload
+        // (which may be a 4K photo) would decode tens of MiB per cover.
+        Ok(crate::utils::image::downscale(
+            artwork.data,
+            &artwork.mime_type,
+            320,
+        ))
     }
 
     pub async fn update_cover(

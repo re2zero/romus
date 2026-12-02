@@ -1,7 +1,7 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use gpui::Task;
-use gpui_tokio::Tokio;
+use gpui_kit::Task;
+use crate::runtime::Tokio;
 
 use crate::services::api::{PlaylistResponse, PlaylistSort, PlaylistsApi};
 
@@ -15,7 +15,7 @@ pub struct PlaylistStore {
 }
 
 impl PlaylistStore {
-    pub fn new(cx: &mut gpui::Context<Self>) -> Self {
+    pub fn new(cx: &mut gpui_kit::Context<Self>) -> Self {
         let mut store = Self {
             playlists: Vec::new(),
             covers: HashMap::new(),
@@ -44,7 +44,7 @@ impl PlaylistStore {
         self.error.as_deref()
     }
 
-    pub fn refresh(&mut self, cx: &mut gpui::Context<Self>) {
+    pub fn refresh(&mut self, cx: &mut gpui_kit::Context<Self>) {
         if self.loading {
             return;
         }
@@ -87,14 +87,14 @@ impl PlaylistStore {
         cx.notify();
     }
 
-    pub fn reload(&mut self, cx: &mut gpui::Context<Self>) {
+    pub fn reload(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.tasks.clear();
         self.loading = false;
         self.error = None;
         self.refresh(cx);
     }
 
-    pub fn clear(&mut self, cx: &mut gpui::Context<Self>) {
+    pub fn clear(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.tasks.clear();
         self.playlists.clear();
         self.covers.clear();
@@ -104,7 +104,7 @@ impl PlaylistStore {
         cx.notify();
     }
 
-    fn sync_covers(&mut self, cx: &mut gpui::Context<Self>) {
+    fn sync_covers(&mut self, cx: &mut gpui_kit::Context<Self>) {
         let active = self
             .playlists
             .iter()
@@ -191,7 +191,7 @@ impl PlaylistStore {
     }
 }
 
-fn playlists_api<C: 'static>(cx: &gpui::Context<C>) -> Result<PlaylistsApi, String> {
+fn playlists_api<C: 'static>(cx: &gpui_kit::Context<C>) -> Result<PlaylistsApi, String> {
     let _ = cx;
     PlaylistsApi::local().map_err(|error| error.to_string())
 }

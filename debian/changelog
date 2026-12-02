@@ -1,6 +1,56 @@
-romus (0.1.0) unstable; urgency=medium
+romus (0.2.0) unstable; urgency=medium
 
-  * Local package build from upstream 2f72509, renamed without the demo suffix.
-  * Linux builds support both Wayland and X11 sessions.
+  * Show the application as Romus in desktop menus and launchers, without
+    the Chinese "音乐播放器" suffix, and install a dedicated Romus monogram
+    icon instead of the generic multimedia-player icon.
+  * Add English and Simplified Chinese UI. The language follows the system
+    locale by default, can be switched live from the new Settings page, and
+    can be pinned with the new top-level `language` option in config.toml.
+  * Replace the sidebar language switch with a Settings button and add a
+    Settings page for interface language, online-music options and the
+    application version.
+  * Use the in-app title row and window buttons as the only title bar on
+    Linux, removing the duplicate system title bar.
+  * Add back navigation from online playlists and lay out Discover cards in
+    a vertically scrolling grid.
+  * Reuse the songs embedded in playlist details and cap concurrent cover
+    downloads so large playlists open quickly.
+  * Start playback before importing liked/collected tracks into the local
+    library, and detect NetEase preview streams so they are labelled in the
+    player instead of being mistaken for full songs.
+  * Request CDN-resized artwork for cards and rows. Large playlists were
+    exhausting 2 GB GPUs with full-resolution cover atlases, which could
+    leave the X11 window transparent until the renderer recovered.
+  * Fix a crash when the window was minimized and restored from the dock.
+  * Place the floating player bar 10px above the bottom edge instead of
+    40px so it no longer covers list content, halve its corner radius, and
+    stop clicks and scrolling on its transparent margins from reaching the
+    list behind.
+  * Resume the current track when a playlist or album play button is pressed
+    while that same track is already loaded but paused.
+  * Hide NetEase VIP tracks that the current account cannot play from
+    playlists, liked songs and search results, controlled by the
+    `[online] hide_unplayable_vip` config option and the Settings switch.
+  * Add the NetEase playlist square to Discover: personalized picks, all
+    playlists, and the hot genre chips, with paged "load more".
+  * Mark the track that is currently playing in online lists, turn a
+    playlist's play button into pause while that list owns the queue, and
+    add a playback-mode menu for order, repeat-all, repeat-one and shuffle.
+  * Make the playback mode global: a mode chosen in a list menu or the
+    player bar now stays selected when a list's play button or row is
+    pressed instead of being reset to in-order playback, and every control
+    shows the same state.
+  * Merge the floating player bar's separate shuffle and repeat buttons
+    into one playback-mode button that shows the current mode and opens the
+    mode menu.
+  * Distinguish NetEase rate limiting from device verification instead of
+    asking for another QR login, and stop anonymous registration from
+    replacing a signed-in session. Clarify that a 30-second preview can be
+    a per-account entitlement rather than a missing login.
+  * Add NetEase Cloud Music discovery, charts, playlists, online search,
+    QR-code/guest sign-in, likes, and collected-playlist tracks that are
+    downloaded into the local library after playback.
+  * Declare the native X11, Wayland, ALSA, font, and graphics build
+    dependencies, and add localized desktop entry keywords.
 
- -- re2zero <yangwu@uniontech.com>  Mon, 09 Nov 2026 15:05:00 +0800
+ -- re2zero <yangwu@uniontech.com>  Wed, 11 Nov 2026 10:07:31 +0800

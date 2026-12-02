@@ -1,19 +1,61 @@
 use anyhow::{Context, Result, bail};
-use gpui::SharedString;
+use gpui_kit::SharedString;
 use serde::Deserialize;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::i18n::LanguagePreference;
+
 const DEFAULT_CONFIG: &str = include_str!("../../config.toml.example");
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClientConfig {
+    pub language: LanguagePreference,
+    pub theme: ThemePreference,
+    pub online: OnlineConfig,
     pub logging: LoggingConfig,
     pub fonts: FontsConfig,
+    /// Kept for backwards compatibility with configs written before the DTK
+    /// window shell: the title bar is now always drawn in-app.
     pub linux: LinuxConfig,
+}
+
+/// Color scheme used for the DTK palette.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreference {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+impl ThemePreference {
+    pub const fn config_value(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OnlineConfig {
+    /// Hide NetEase tracks that need a membership the current account lacks.
+    pub hide_unplayable_vip: bool,
+}
+
+impl Default for OnlineConfig {
+    fn default() -> Self {
+        Self {
+            hide_unplayable_vip: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -50,7 +92,7 @@ impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
             directory: PathBuf::from("~/.local/state/romus/logs"),
-            filter: "info,gpui::window=off,wgpu=error,blade_graphics=error,naga=error,zbus=error,sum_tree=error,tracing::span=error,gpui_media::startup=debug,gpui_media::decv_frame=debug,gpui_media::frame_drop=debug".to_owned(),
+            filter: "info,gpui_kit::window=off,wgpu=error,blade_graphics=error,naga=error,zbus=error,sum_tree=error,tracing::span=error,romus=debug".to_owned(),
             max_file_size_bytes: 10 * 1024 * 1024,
             retained_files: 7,
             console: true,
@@ -99,9 +141,61 @@ impl LoadedClientConfig {
             .context("client config path has no parent directory")?;
         Ok(parent.join(directory))
     }
+
+    /// Persists a language choice without rewriting the rest of the file, so
+    /// comments and user formatting survive a toggle.
+    pub fn save_language(&self, preference: LanguagePreference) -> Result<()> {
+        let contents = fs::read_to_string(&self.path)
+            .with_context(|| format!("failed to read client config {}", self.path.display()))?;
+        let mut document = contents
+            .parse::<toml_edit::DocumentMut>()
+            .with_context(|| format!("invalid client config {}", self.path.display()))?;
+        document["language"] = toml_edit::value(preference.config_value());
+        crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
+            .with_context(|| format!("failed to save client config {}", self.path.display()))
+    }
+
+    /// Persists the color-scheme choice without rewriting the rest of the file.
+    pub fn save_theme(&self, preference: ThemePreference) -> Result<()> {
+        let contents = fs::read_to_string(&self.path)
+            .with_context(|| format!("failed to read client config {}", self.path.display()))?;
+        let mut document = contents
+            .parse::<toml_edit::DocumentMut>()
+            .with_context(|| format!("invalid client config {}", self.path.display()))?;
+        document["theme"] = toml_edit::value(preference.config_value());
+        crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
+            .with_context(|| format!("failed to save client config {}", self.path.display()))
+    }
+
+    /// Persists the online-music preferences, creating the `[online]` table in
+    /// configs written before the section existed.
+    pub fn save_online_preferences(&self, hide_unplayable_vip: bool) -> Result<()> {
+        let contents = fs::read_to_string(&self.path)
+            .with_context(|| format!("failed to read client config {}", self.path.display()))?;
+        let mut document = contents
+            .parse::<toml_edit::DocumentMut>()
+            .with_context(|| format!("invalid client config {}", self.path.display()))?;
+        let table = document.as_table_mut();
+        let online = table
+            .entry("online")
+            .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+        let online = online.as_table_mut().with_context(|| {
+            format!(
+                "online must be a table in client config {}",
+                self.path.display()
+            )
+        })?;
+        online["hide_unplayable_vip"] = toml_edit::value(hide_unplayable_vip);
+        crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
+            .with_context(|| format!("failed to save client config {}", self.path.display()))
+    }
+
+    pub fn hide_unplayable_vip(&self) -> bool {
+        self.config.online.hide_unplayable_vip
+    }
 }
 
-impl gpui::Global for LoadedClientConfig {}
+impl gpui_kit::Global for LoadedClientConfig {}
 
 impl ClientConfig {
     fn validate(&self) -> Result<()> {

@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::audio_metadata::{AudioMetadata, EmbeddedArtwork};
-use gpui::{Image, ImageFormat, SharedString};
+use gpui_kit::{Image, ImageFormat, SharedString};
 
 use super::lyrics::LyricsDocument;
 use crate::ui::strings;
@@ -34,7 +34,12 @@ impl Drop for ArtworkFile {
 
 impl ArtworkFile {
     pub fn from_bytes(bytes: Vec<u8>, content_type: &str, key: &str) -> Option<Arc<Self>> {
-        let format = ImageFormat::from_mime_type(content_type).unwrap_or(ImageFormat::Jpeg);
+        let (content_type, bytes) = crate::utils::image::downscale(
+            bytes,
+            content_type,
+            crate::utils::image::ARTWORK_MAX_EDGE,
+        );
+        let format = ImageFormat::from_mime_type(&content_type).unwrap_or(ImageFormat::Jpeg);
         let extension = match format {
             ImageFormat::Png => "png",
             ImageFormat::Webp => "webp",
@@ -115,7 +120,7 @@ fn nonempty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
-fn read_sidecar_lyrics(audio_path: &Path) -> Option<String> {
+pub(crate) fn read_sidecar_lyrics(audio_path: &Path) -> Option<String> {
     let lyrics_path = audio_path.with_extension("lrc");
     match fs::read_to_string(&lyrics_path) {
         Ok(lyrics) if !lyrics.trim().is_empty() => Some(lyrics),
@@ -132,7 +137,12 @@ fn read_sidecar_lyrics(audio_path: &Path) -> Option<String> {
 }
 
 fn materialize_artwork(artwork: EmbeddedArtwork) -> Option<Arc<ArtworkFile>> {
-    let format = ImageFormat::from_mime_type(&artwork.mime_type).unwrap_or(ImageFormat::Jpeg);
+    let (mime_type, bytes) = crate::utils::image::downscale(
+        artwork.data,
+        &artwork.mime_type,
+        crate::utils::image::ARTWORK_MAX_EDGE,
+    );
+    let format = ImageFormat::from_mime_type(&mime_type).unwrap_or(ImageFormat::Jpeg);
     let extension = match format {
         ImageFormat::Png => "png",
         ImageFormat::Webp => "webp",
@@ -143,11 +153,11 @@ fn materialize_artwork(artwork: EmbeddedArtwork) -> Option<Arc<ArtworkFile>> {
         process::id(),
         extension
     ));
-    if let Err(error) = fs::write(&path, &artwork.data) {
+    if let Err(error) = fs::write(&path, &bytes) {
         log::warn!("unable to expose embedded cover art: {error}");
         return None;
     }
-    let image = Arc::new(Image::from_bytes(format, artwork.data));
+    let image = Arc::new(Image::from_bytes(format, bytes));
     let url = format!("file://{}", path.display()).into();
     Some(Arc::new(ArtworkFile { url, image, path }))
 }

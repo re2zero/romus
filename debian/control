@@ -2,8 +2,21 @@ Source: romus
 Section: sound
 Priority: optional
 Maintainer: re2zero <yangwu@uniontech.com>
-Build-Depends: debhelper-compat (= 13), cargo, rustc, pkg-config
+Build-Depends: debhelper-compat (= 13),
+ cargo,
+ rustc,
+ pkg-config,
+ libasound2-dev,
+ libfontconfig-dev | libfontconfig1-dev,
+ libfreetype-dev | libfreetype6-dev,
+ libwayland-dev,
+ libx11-dev,
+ libx11-xcb-dev,
+ libxcb1-dev,
+ libxkbcommon-dev,
+ libxkbcommon-x11-dev
 Standards-Version: 4.6.0
+Homepage: https://github.com/cradiy/romus
 Rules-Requires-Root: no
 
 Package: romus
@@ -14,13 +27,15 @@ Depends: ${shlibs:Depends}, ${misc:Depends},
  libvulkan1,
  libwayland-client0,
  libwayland-egl1,
- libfontconfig1
+ libfontconfig1,
+ libfreetype6
 Conflicts: gpui-apple-music-demo
 Replaces: gpui-apple-music-demo
-Description: Apple Music-inspired local music player built with GPUI
- A local music player and UI demo written with GPUI. It manages a local
- library and playlists, plays audio, reads metadata, artwork and lyrics,
- and demonstrates animated visual effects.
+Description: Local and online music player built with GPUI and DTK
+ Romus is a desktop music player with a native Deepin/DTK interface built
+ on gpui-kit and the dtk-gpui widget library. It manages a local library,
+ playlists, favorites and a play queue, reads embedded metadata, artwork
+ and LRC lyrics, and optionally browses NetEase Cloud Music.
  .
- On Linux it also provides MPRIS media status for desktop panels and
- media keys, and runs on both Wayland and X11 sessions.
+ It provides MPRIS media status for desktop panels and media keys, and
+ runs on both Wayland and X11 sessions.

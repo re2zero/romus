@@ -1,0 +1,1987 @@
+//! Main window layout: DTK title bar, sidebar, page area, player bar.
+
+use std::{rc::Rc, time::Duration};
+
+use dtk_gpui::theme::{ActiveDtkTheme, DtkTheme, DtkThemeFontExt};
+use dtk_gpui::widgets::{
+    self as dtk_widgets, AboutDialog, Slider as DtkSlider, Titlebar, TitlebarMenuItem,
+    default_window_buttons, measure_text_width, menu_width_for_items_for, titlebar_height_for,
+    titlebar_right_width, titlebar_sidebar_strip_color, window_button_size_for,
+    window_is_screen_filled,
+};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::slider::{SliderEvent, SliderState};
+use gpui_kit::{
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, Stateful, Styled, Task, Window, div, prelude::*, px,
+};
+
+use crate::{
+    app::{
+        ThemeMode,
+        pages::{PageEvent, PageHost},
+    },
+    domain::Page,
+    i18n::tr,
+    runtime::Tokio,
+    services::{
+        api::{PlaylistResponse, PlaylistWriteRequest},
+        online::{self, QrStatus},
+        playlists_api,
+    },
+    state::{ImportManager, PlaybackController, PlaylistStore},
+    ui::{
+        feedback, icons::IconName, menu, queue_panel, strings, theme, widgets,
+        lyrics_panel,
+    },
+};
+
+const ACTION_LIGHT: usize = 10;
+const ACTION_DARK: usize = 11;
+const ACTION_SYSTEM: usize = 12;
+const ACTION_SETTINGS: usize = 20;
+const ACTION_ABOUT: usize = 21;
+const ACTION_QUIT: usize = 22;
+const SUBMENU_THEME: usize = 0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    None,
+    Queue,
+    Lyrics,
+}
+
+pub struct Shell {
+    pub playback: Entity<PlaybackController>,
+    pub content: Entity<PageHost>,
+    pub playlists: Entity<PlaylistStore>,
+    pub imports: Entity<ImportManager>,
+    pub theme_mode: ThemeMode,
+    sidebar_visible: bool,
+    panel: Panel,
+    menu_open: bool,
+    menu_submenu: Option<usize>,
+    search: Entity<InputState>,
+    progress: Entity<SliderState>,
+    volume: Entity<SliderState>,
+    seeking: bool,
+    about_open: bool,
+    name_dialog: Option<NameDialogKind>,
+    name_input: Option<Entity<InputState>>,
+    name_dialog_fresh: bool,
+    confirm: Option<ConfirmDialog>,
+    last_playback_error: Option<SharedString>,
+    login_open: bool,
+    login_key: Option<String>,
+    login_status: Option<QrStatus>,
+    login_task: Option<Task<()>>,
+}
+
+#[derive(Clone)]
+enum NameDialogKind {
+    CreatePlaylist,
+    RenamePlaylist(String),
+}
+
+struct ConfirmDialog {
+    title: SharedString,
+    message: SharedString,
+    action: Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+impl Shell {
+    pub fn new(window: &mut Window, theme_mode: ThemeMode, cx: &mut Context<Self>) -> Self {
+        let playback = cx.new(PlaybackController::new);
+        let playlists = cx.new(PlaylistStore::new);
+        let imports = cx.new(ImportManager::new);
+        let content = {
+            let playback = playback.clone();
+            let playlists = playlists.clone();
+            let imports = imports.clone();
+            cx.new(|cx| PageHost::new(window, cx, playback, playlists, imports))
+        };
+        content.update(cx, |host, cx| host.attach_navigation(cx.entity().downgrade()));
+
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(strings::search_music().to_owned())
+        });
+        let content_for_search = content.clone();
+        let search_for_events = search.clone();
+        cx.subscribe(&search, move |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let query = search_for_events.read(cx).value().to_string();
+                content_for_search.update(cx, |host, cx| host.set_search_query(query, cx));
+            }
+        })
+        .detach();
+
+        let progress = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.001));
+        let volume = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.01));
+        cx.subscribe(&progress, |shell, _, event: &SliderEvent, cx| match event {
+            SliderEvent::Change(_) => shell.seeking = true,
+            SliderEvent::Release(value) => {
+                shell.seeking = false;
+                let snapshot = shell.playback.read(cx).snapshot.clone();
+                if let Some(duration) = snapshot.timeline.duration() {
+                    let seconds = (value.end().max(0.) as f64) * duration.as_secs_f64();
+                    shell
+                        .playback
+                        .update(cx, |playback, cx| {
+                            playback.seek_to(Duration::from_secs_f64(seconds), cx)
+                        });
+                }
+            }
+        })
+        .detach();
+        cx.subscribe(&volume, |shell, _, event: &SliderEvent, cx| {
+            let value = match event {
+                SliderEvent::Change(value) | SliderEvent::Release(value) => value.end(),
+            };
+            shell.playback.update(cx, |playback, cx| {
+                playback.set_volume(f64::from(value), cx)
+            });
+        })
+        .detach();
+
+        cx.subscribe(&content, |shell, _, event: &PageEvent, cx| {
+            shell.on_page_event(event.clone(), cx)
+        })
+        .detach();
+        cx.subscribe(&imports, |_, _, _: &crate::state::ImportEvent, cx| cx.notify()).detach();
+        cx.observe(&playback, |shell, _, cx| {
+            let error = shell.playback.read(cx).snapshot.error.clone();
+            if error != shell.last_playback_error {
+                shell.last_playback_error = error.clone();
+                match error {
+                    Some(error) => feedback::error(error.to_string(), cx),
+                    None => feedback::clear_error(cx),
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.observe(&playlists, |_, _, cx| cx.notify()).detach();
+        cx.observe(&content, |_, _, cx| cx.notify()).detach();
+
+        let service = online::shared();
+        let initialize_service = service;
+        let initialize = Tokio::spawn(cx, async move {
+            initialize_service.initialize().await;
+        });
+        cx.spawn(async move |this, cx| {
+            let _ = initialize.await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.update(cx, |shell, cx| {
+                shell
+                    .content
+                    .update(cx, |content, cx| content.refresh_online(cx));
+                cx.notify();
+            });
+        })
+        .detach();
+
+        let shell = Self {
+            playback,
+            content,
+            playlists,
+            imports,
+            theme_mode,
+            sidebar_visible: true,
+            panel: Panel::None,
+            menu_open: false,
+            menu_submenu: None,
+            search,
+            progress,
+            volume,
+            seeking: false,
+            about_open: false,
+            name_dialog: None,
+            name_input: None,
+            name_dialog_fresh: false,
+            confirm: None,
+            last_playback_error: None,
+            login_open: false,
+            login_key: None,
+            login_status: None,
+            login_task: None,
+        };
+        shell.playback.update(cx, |playback, cx| playback.restore(cx));
+        shell
+            .content
+            .update(cx, |content, cx| content.signed_in(cx));
+        shell
+    }
+
+    fn on_page_event(&mut self, event: PageEvent, cx: &mut Context<Self>) {
+        match event {
+            PageEvent::Navigate(_) => cx.notify(),
+            PageEvent::LibraryChanged => {
+                self.playlists.update(cx, |store, cx| store.refresh(cx));
+                cx.notify();
+            }
+            PageEvent::CreatePlaylist => self.open_create_playlist(cx),
+            PageEvent::RenamePlaylist(id) => self.open_rename_playlist(id, cx),
+            PageEvent::DeletePlaylist(id) => self.confirm_delete_playlist(id, cx),
+            PageEvent::ThemeChanged(mode) => self.apply_theme_mode(mode, cx),
+            PageEvent::LanguageChanged => cx.refresh_windows(),
+            PageEvent::OnlinePreferencesChanged => {
+                self.content
+                    .update(cx, |content, cx| content.refresh_online(cx));
+                cx.notify();
+            }
+            PageEvent::LoginRequested => self.open_login(cx),
+            PageEvent::LogoutRequested => self.logout(cx),
+        }
+    }
+
+    fn apply_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
+        self.theme_mode = mode;
+        DtkTheme::set_color_type(cx, mode.color_type());
+        if let Some(config) = cx.try_global::<crate::services::config::LoadedClientConfig>()
+            && let Err(error) = config.save_theme(mode.preference())
+        {
+            log::warn!("unable to save theme preference: {error:#}");
+        }
+        cx.notify();
+    }
+
+    fn open_login(&mut self, cx: &mut Context<Self>) {
+        if self.login_open {
+            return;
+        }
+        self.login_open = true;
+        self.login_key = None;
+        self.login_status = None;
+        cx.notify();
+        let service = online::shared();
+        let begin_service = service;
+        let begin = Tokio::spawn(cx, async move { begin_service.begin_qr_login().await });
+        let task = cx.spawn(async move |this, cx| {
+            let key = match begin.await {
+                Ok(Ok(key)) => key,
+                Ok(Err(error)) => {
+                    let message = error.to_string();
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.login_open = false;
+                        feedback::error(message, cx);
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.login_open = false;
+                        feedback::error(message, cx);
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let Ok(()) = this.update(cx, |shell, cx| {
+                shell.login_key = Some(key.clone());
+                shell.login_status = Some(QrStatus::Waiting);
+                cx.notify();
+            }) else {
+                return;
+            };
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(2))
+                    .await;
+                let check_service = service;
+                let key_for_check = key.clone();
+                let request = Tokio::spawn(cx, async move {
+                    check_service.check_qr_login(&key_for_check).await
+                });
+                let status = match request.await {
+                    Ok(Ok(status)) => status,
+                    Ok(Err(error)) => {
+                        let message = error.to_string();
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.login_open = false;
+                            feedback::error(message, cx);
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    Err(error) => {
+                        let message = error.to_string();
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.login_open = false;
+                            feedback::error(message, cx);
+                            cx.notify();
+                        });
+                        return;
+                    }
+                };
+                let _ = this.update(cx, |shell, cx| {
+                    shell.login_status = Some(status);
+                    cx.notify();
+                });
+                match status {
+                    QrStatus::Authorized => {
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.login_open = false;
+                            shell.login_key = None;
+                            shell.login_status = None;
+                            let content = shell.content.clone();
+                            content.update(cx, |content, cx| content.signed_in(cx));
+                            let content = shell.content.clone();
+                            content.update(cx, |content, cx| content.refresh_online(cx));
+                            feedback::success(tr("Signed in", "登录成功"), cx);
+                            cx.notify();
+                        });
+                        break;
+                    }
+                    QrStatus::Expired => {
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.login_status = Some(QrStatus::Expired);
+                            feedback::error(
+                                tr("The login QR code expired", "登录二维码已过期"),
+                                cx,
+                            );
+                            cx.notify();
+                        });
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        self.login_task = Some(task);
+    }
+
+    fn close_login(&mut self, cx: &mut Context<Self>) {
+        self.login_open = false;
+        self.login_key = None;
+        self.login_status = None;
+        self.login_task = None;
+        cx.notify();
+    }
+
+    fn logout(&mut self, cx: &mut Context<Self>) {
+        self.close_login(cx);
+        let service = online::shared();
+        let logout = Tokio::spawn(cx, async move { service.logout().await });
+        let task = cx.spawn(async move |this, cx| {
+            let _ = logout.await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.update(cx, |shell, cx| {
+                shell
+                    .content
+                    .update(cx, |content, cx| content.signed_out(cx));
+                shell
+                    .playback
+                    .update(cx, |playback, cx| playback.stop_playback(cx));
+                feedback::success(tr("Signed out", "已退出登录"), cx);
+                cx.notify();
+            });
+        });
+        task.detach();
+    }
+
+    fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        self.panel = if self.panel == panel {
+            Panel::None
+        } else {
+            panel
+        };
+        cx.notify();
+    }
+
+    fn open_create_playlist(&mut self, cx: &mut Context<Self>) {
+        self.name_dialog = Some(NameDialogKind::CreatePlaylist);
+        self.name_dialog_fresh = true;
+        cx.notify();
+    }
+
+    fn open_rename_playlist(&mut self, id: String, cx: &mut Context<Self>) {
+        self.name_dialog = Some(NameDialogKind::RenamePlaylist(id));
+        self.name_dialog_fresh = true;
+        cx.notify();
+    }
+
+    fn confirm_delete_playlist(&mut self, id: String, cx: &mut Context<Self>) {
+        let playlists = self.playlists.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let api = cx.update(|cx| playlists_api(cx))?;
+            api.delete(&id).await?;
+            playlists.update(cx, |store, cx| store.reload(cx));
+            let Some(this) = this.upgrade() else {
+                return Ok::<(), anyhow::Error>(());
+            };
+            this.update(cx, |shell, cx| {
+                if matches!(
+                    shell.content.read(cx).selected_page(),
+                    Page::PlayLists(crate::domain::PlayList::Custom(_))
+                ) {
+                    shell
+                        .content
+                        .update(cx, |content, cx| content.navigate(Page::Home, cx));
+                }
+                feedback::success(tr("Playlist deleted", "已删除播放列表"), cx);
+                cx.notify();
+            });
+            Ok(())
+        });
+        task.detach();
+    }
+
+    fn submit_name_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(kind) = self.name_dialog.take() else {
+            return;
+        };
+        let Some(input) = self.name_input.take() else {
+            return;
+        };
+        let name = input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.name_dialog = Some(kind);
+            self.name_input = Some(input);
+            feedback::error(tr("The name cannot be empty", "名称不能为空"), cx);
+            cx.notify();
+            return;
+        }
+        match kind {
+            NameDialogKind::CreatePlaylist => {
+                let playlists = self.playlists.clone();
+                let content = self.content.clone();
+                let task = cx.spawn(async move |this, cx| {
+                    let api = cx.update(|cx| playlists_api(cx))?;
+                    let created = api
+                        .create(&PlaylistWriteRequest {
+                            name: name.clone(),
+                            description: None,
+                        })
+                        .await?;
+                    playlists.update(cx, |store, cx| store.reload(cx));
+                    let id = created.id;
+                    content.update(cx, |content, cx| {
+                        content.navigate(
+                            Page::PlayLists(crate::domain::PlayList::Custom(
+                                SharedString::from(id),
+                            )),
+                            cx,
+                        )
+                    });
+                    let Some(this) = this.upgrade() else {
+                        return Ok::<(), anyhow::Error>(());
+                    };
+                    this.update(cx, |_, cx| {
+                        feedback::success(tr("Playlist created", "已创建播放列表"), cx);
+                        cx.notify();
+                    });
+                    Ok(())
+                });
+                task.detach();
+            }
+            NameDialogKind::RenamePlaylist(id) => {
+                let playlists = self.playlists.clone();
+                let task = cx.spawn(async move |_, cx| {
+                    let api = cx.update(|cx| playlists_api(cx))?;
+                    let detail = api.get(&id, Default::default()).await?;
+                    api.replace(
+                        &id,
+                        &PlaylistWriteRequest {
+                            name: name.clone(),
+                            description: detail.playlist.description.clone(),
+                        },
+                    )
+                    .await?;
+                    playlists.update(cx, |store, cx| store.reload(cx));
+                    cx.update(|cx| feedback::success(tr("Playlist renamed", "已重命名播放列表"), cx));
+                    Ok::<(), anyhow::Error>(())
+                });
+                task.detach();
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_titlebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Titlebar {
+        let _p = cx.dtk_palette().clone();
+        let size_mode = cx.dtk_theme().size_mode();
+        let maximized = window_is_screen_filled(window, cx);
+        let shell = cx.entity().downgrade();
+        Titlebar::new("romus-titlebar")
+            .icon(crate::ui::icons::logo(
+                dtk_widgets::titlebar_icon_size_for(size_mode) as f32,
+            ))
+            .title("Romus")
+            .sidebar_toggle(true)
+            .on_sidebar_toggle({
+                let shell = shell.clone();
+                move |_, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.sidebar_visible = !shell.sidebar_visible;
+                        cx.notify();
+                    });
+                }
+            })
+            .buttons(default_window_buttons(true))
+            .maximized(maximized)
+            .separator_visible(true)
+            .sidebar_strip(self.sidebar_visible.then_some(theme::SIDEBAR_WIDTH as f64))
+            .on_menu({
+                let shell = shell.clone();
+                move |_, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        if !shell.menu_open {
+                            let id: gpui_kit::ElementId = "romus-titlebar-menu".into();
+                            dtk_widgets::TitlebarMenu::reset_hover_flags(
+                                &id,
+                                &shell_menu_items(shell.theme_mode),
+                                cx,
+                            );
+                        }
+                        shell.menu_open = !shell.menu_open;
+                        shell.menu_submenu = None;
+                        cx.notify();
+                    });
+                }
+            })
+            .on_min(|window, _| window.minimize_window())
+            .on_max(|window, _| window.zoom_window())
+            .on_close(|window, _| window.remove_window())
+            .on_double_click(|window, _| window.zoom_window())
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        let selected = self.content.read(cx).selected_page().clone();
+        let playing = self.content.read(cx).is_playing_visible();
+        let account = online::shared().current_account();
+        let nav = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px(px(8.))
+            .child(self.nav_item(
+                "nav-home",
+                tr("Home", "首页"),
+                IconName::House,
+                Page::Home,
+                !playing && selected == Page::Home,
+                &p,
+                cx,
+            ))
+            .child(self.nav_item(
+                "nav-songs",
+                strings::songs(),
+                IconName::Music,
+                Page::Songs,
+                !playing && selected == Page::Songs,
+                &p,
+                cx,
+            ))
+            .child(self.nav_item(
+                "nav-albums",
+                strings::albums(),
+                IconName::DiscAlbum,
+                Page::Albums,
+                !playing && matches!(selected, Page::Albums | Page::Album(_)),
+                &p,
+                cx,
+            ))
+            .child(self.nav_item(
+                "nav-artists",
+                strings::artists(),
+                IconName::MicVocal,
+                Page::Artists,
+                !playing && matches!(selected, Page::Artists | Page::Artist(_)),
+                &p,
+                cx,
+            ))
+            .child(self.nav_item(
+                "nav-liked",
+                strings::like(),
+                IconName::Heart,
+                Page::PlayLists(crate::domain::PlayList::Like),
+                !playing && selected == Page::PlayLists(crate::domain::PlayList::Like),
+                &p,
+                cx,
+            ))
+            .child(self.nav_item(
+                "nav-online",
+                tr("Discover", "发现音乐"),
+                IconName::Compass,
+                Page::Online,
+                !playing && matches!(selected, Page::Online | Page::OnlinePlaylist(_)),
+                &p,
+                cx,
+            ))
+            .when(account.is_some(), |nav| {
+                nav.child(self.nav_item(
+                    "nav-online-saved",
+                    tr("Saved playlists", "收藏的歌单"),
+                    IconName::FolderHeart,
+                    Page::OnlineSaved,
+                    !playing && selected == Page::OnlineSaved,
+                    &p,
+                    cx,
+                ))
+                .child(self.nav_item(
+                    "nav-online-liked",
+                    tr("Liked on NetEase", "网易云喜欢"),
+                    IconName::Heart,
+                    Page::OnlineLiked,
+                    !playing && selected == Page::OnlineLiked,
+                    &p,
+                    cx,
+                ))
+            });
+
+        let mut playlist_rows = Vec::new();
+        let playlist_list = self.playlists.read(cx).playlists().to_vec();
+        for playlist in &playlist_list {
+            let is_selected = matches!(
+                &selected,
+                Page::PlayLists(crate::domain::PlayList::Custom(id)) if id.as_ref() == playlist.id
+            );
+            playlist_rows.push(
+                self.playlist_item(playlist, is_selected, &p, cx)
+                    .into_any_element(),
+            );
+        }
+
+        let sidebar_hover = theme::hover_background(&p);
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(16.))
+            .pt(px(14.))
+            .pb(px(4.))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme::muted(&p))
+                    .child(strings::playlists()),
+            )
+            .child(
+                div()
+                    .id("new-playlist")
+                    .size(px(22.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |button| button.bg(sidebar_hover))
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        shell.open_create_playlist(cx);
+                    }))
+                    .child(crate::ui::icons::icon(
+                        IconName::Plus,
+                        14.,
+                        theme::muted(&p),
+                    )),
+            );
+
+        let account_row = match &account {
+            Some(account) => div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .h(px(44.))
+                .child(
+                    div()
+                        .size(px(26.))
+                        .rounded_full()
+                        .bg(theme::accent(&p))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.))
+                        .text_color(theme::on_accent(&p))
+                        .child(account.initial()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(theme::text(&p))
+                        .child(account.nickname.clone()),
+                )
+                .child(
+                    div()
+                        .id("sidebar-logout")
+                        .size(px(24.))
+                        .rounded(px(4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |button| button.bg(sidebar_hover))
+                        .on_click(cx.listener(|shell, _, _, cx| shell.logout(cx)))
+                        .child(crate::ui::icons::icon(
+                            IconName::LogOut,
+                            14.,
+                            theme::muted(&p),
+                        )),
+                )
+                .into_any_element(),
+            None => div()
+                .id("sidebar-login")
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .mx(px(8.))
+                .px(px(8.))
+                .h(px(36.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(move |row| row.bg(sidebar_hover))
+                .on_click(cx.listener(|shell, _, _, cx| {
+                    shell.content.update(cx, |content, cx| {
+                        content.forward(PageEvent::LoginRequested, cx)
+                    });
+                }))
+                .child(crate::ui::icons::icon(
+                    IconName::ScanQrCode,
+                    15.,
+                    theme::muted(&p),
+                ))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(theme::text(&p))
+                        .child(tr("Sign in to NetEase", "登录网易云音乐")),
+                )
+                .into_any_element(),
+        };
+
+        div()
+            .id("romus-sidebar")
+            .w(px(theme::SIDEBAR_WIDTH))
+            .flex_shrink_0()
+            .h_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .pt(px(10.))
+            .bg(titlebar_sidebar_strip_color(&p).to_hsla())
+            .child(
+                div()
+                    .px(px(12.))
+                    .pb(px(8.))
+                    .child(dtk_gpui::widgets::search_edit(&self.search, cx)),
+            )
+            .child(nav)
+            .child(header)
+            .child(
+                div()
+                    .id("sidebar-playlists")
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .px(px(8.))
+                    .max_h(px(260.))
+                    .overflow_y_scroll()
+                    .children(playlist_rows),
+            )
+            .child(div().flex_1())
+            .child(div().px(px(8.)).pb(px(6.)).child(account_row))
+            .child(
+                div()
+                    .px(px(8.))
+                    .pb(px(8.))
+                    .child(self.nav_item(
+                        "nav-settings",
+                        tr("Settings", "设置"),
+                        IconName::Settings,
+                        Page::Settings,
+                        !playing && selected == Page::Settings,
+                        &p,
+                        cx,
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn nav_item(
+        &self,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        icon: IconName,
+        page: Page,
+        selected: bool,
+        p: &dtk_gpui::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui_kit::Div> {
+        let hover = theme::hover_background(p);
+        let content = self.content.clone();
+        div()
+            .id(id)
+            .h(px(34.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .bg(if selected {
+                theme::accent(p)
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .text_color(if selected {
+                theme::on_accent(p)
+            } else {
+                theme::text(p)
+            })
+            .when(!selected, move |row| row.hover(move |row| row.bg(hover)))
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                shell
+                    .content
+                    .update(cx, |content, cx| content.navigate(page.clone(), cx));
+            }))
+            .child(crate::ui::icons::icon(
+                icon,
+                15.,
+                if selected {
+                    theme::on_accent(p)
+                } else {
+                    theme::muted(p)
+                },
+            ))
+            .child(div().truncate().child(label.into()))
+            .child({
+                let _ = &content;
+                div()
+            })
+    }
+
+    fn playlist_item(
+        &self,
+        playlist: &PlaylistResponse,
+        selected: bool,
+        p: &dtk_gpui::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui_kit::Div> {
+        let hover = theme::hover_background(p);
+        let id = playlist.id.clone();
+        let name: SharedString = playlist.name.clone().into();
+        let content = self.content.clone();
+        let shell = cx.entity().downgrade();
+        let id_for_menu = playlist.id.clone();
+        let name_for_menu = playlist.name.clone();
+        div()
+            .id(SharedString::from(format!("playlist-{id}")))
+            .h(px(32.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .bg(if selected {
+                theme::accent(p)
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .text_color(if selected {
+                theme::on_accent(p)
+            } else {
+                theme::text(p)
+            })
+            .when(!selected, move |row| row.hover(move |row| row.bg(hover)))
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                let page = Page::PlayLists(crate::domain::PlayList::Custom(SharedString::from(
+                    id.clone(),
+                )));
+                shell
+                    .content
+                    .update(cx, |content, cx| content.navigate(page, cx));
+            }))
+            .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                let position = event.position;
+                let shell = shell.clone();
+                let id = id_for_menu.clone();
+                let name = name_for_menu.clone();
+                menu::open(
+                    position,
+                    vec![
+                        menu::MenuItem::new(tr("Rename", "重命名"))
+                            .icon(IconName::Pencil)
+                            .on_select({
+                                let shell = shell.clone();
+                                let id = id.clone();
+                                move |_, cx| {
+                                    let _ = shell.update(cx, |shell, cx| {
+                                        shell.open_rename_playlist(id.clone(), cx)
+                                    });
+                                }
+                            }),
+                        menu::MenuItem::new(tr("Delete", "删除"))
+                            .icon(IconName::Trash)
+                            .danger()
+                            .on_select(move |_, cx| {
+                                let id = id.clone();
+                                let name = name.clone();
+                                let _ = shell.update(cx, |shell, cx| {
+                                    let nav = cx.entity().downgrade();
+                                    let action_id = id.clone();
+                                    shell.confirm = Some(ConfirmDialog {
+                                        title: tr("Delete playlist", "删除播放列表").into(),
+                                        message: format!(
+                                            "{} {}?",
+                                            tr("Delete", "确定删除"),
+                                            name
+                                        )
+                                        .into(),
+                                        action: Rc::new(move |_, cx| {
+                                            if let Some(shell) = nav.upgrade() {
+                                                let id = action_id.clone();
+                                                let _ = shell.update(cx, |shell, cx| {
+                                                    shell.confirm_delete_playlist(id, cx)
+                                                });
+                                            }
+                                        }),
+                                    });
+                                    cx.notify();
+                                });
+                            }),
+                    ],
+                    cx,
+                );
+            })
+            .child(div().truncate().child(name))
+            .child({
+                let _ = &content;
+                div()
+            })
+    }
+
+    fn render_player_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        let snapshot = self.playback.read(cx).snapshot.clone();
+        let queue = self.playback.read(cx).queue.clone();
+        let duration = snapshot.timeline.duration();
+        let position = snapshot.timeline.position();
+        let ratio = duration
+            .filter(|duration| !duration.is_zero())
+            .map(|duration| (position.as_secs_f64() / duration.as_secs_f64()) as f32)
+            .unwrap_or(0.);
+        if !self.seeking
+            && (self.progress.read(cx).value().start() - ratio).abs() > 0.0005
+        {
+            self.progress.update(cx, |slider, cx| {
+                slider.set_value(ratio, window, cx);
+            });
+        }
+        let volume = if snapshot.muted { 0. } else { snapshot.volume as f32 };
+        if (self.volume.read(cx).value().start() - volume).abs() > 0.0005 {
+            self.volume.update(cx, |slider, cx| {
+                slider.set_value(volume, window, cx);
+            });
+        }
+
+        let current_track = queue.current().cloned();
+        let artwork = snapshot.track.artwork.as_ref().map(|artwork| artwork.image.clone());
+        let title: SharedString = snapshot.track.title.clone();
+        let artist: SharedString = snapshot.track.artist.clone();
+        let playing = snapshot.is_playing();
+        let duration_label = theme::format_duration(duration.unwrap_or_default());
+        let position_label = theme::format_duration(position);
+        let shuffle = queue.shuffle;
+        let repeat = queue.repeat;
+        let repeat_icon = match repeat {
+            crate::state::RepeatMode::One => IconName::Repeat1,
+            _ => IconName::Repeat,
+        };
+        let repeat_active = repeat != crate::state::RepeatMode::Off;
+        let liked = current_track.as_ref().is_some_and(|track| track.favorite);
+        let can_play = queue.current().is_some();
+        let volume_icon = if snapshot.muted || snapshot.volume <= 0.001 {
+            IconName::VolumeX
+        } else {
+            IconName::Volume2
+        };
+
+        let sidebar_width = if self.sidebar_visible {
+            theme::SIDEBAR_WIDTH
+        } else {
+            0.
+        };
+        let panel_width = if self.panel != Panel::None {
+            theme::PANEL_WIDTH
+        } else {
+            0.
+        };
+        let window_width = window.bounds().size.width.as_f32();
+        let slider_length = (window_width - sidebar_width - panel_width - 640.)
+            .clamp(180., 620.) as f64;
+
+        let shell = cx.entity().downgrade();
+        let playback = self.playback.clone();
+        let hover = theme::hover_background(&p);
+        let accent = theme::accent(&p);
+
+        // Left: cover + metadata + like.
+        let like_button = div()
+            .id("player-like")
+            .size(px(30.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |button| button.bg(hover))
+            .on_click({
+                let playback = playback.clone();
+                let current = current_track.clone();
+                move |_, _, cx| {
+                    let Some(track) = current.clone() else {
+                        return;
+                    };
+                    let favorite = track.favorite;
+                    let id = track.id.clone();
+                    let Ok(api) = crate::services::library_api(cx) else {
+                        return;
+                    };
+                    let task = crate::runtime::Tokio::spawn(cx, async move {
+                        if favorite {
+                            api.unfavorite(&id).await
+                        } else {
+                            api.favorite(&id).await
+                        }
+                    });
+                    task.detach();
+                    playback.update(cx, |playback, cx| {
+                        if let Some(mut track) = playback.queue.current().cloned() {
+                            track.favorite = !favorite;
+                            playback.update_current_track(track, cx);
+                        }
+                    });
+                }
+            })
+            .child(crate::ui::icons::icon(
+                IconName::Heart,
+                16.,
+                if liked { accent } else { theme::muted(&p) },
+            ));
+
+        let content = self.content.clone();
+        let cover = div()
+            .id("player-cover")
+            .cursor_pointer()
+            .on_click({
+                let content = content.clone();
+                move |_, _, cx| {
+                    content.update(cx, |content, cx| content.toggle_playing(cx));
+                }
+            })
+            .child(crate::ui::cover::cover(artwork.as_ref(), 56., 6., &p));
+
+        let trial = snapshot.trial;
+        let metadata = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(px(2.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .max_w(px(180.))
+                    .child(
+                        div()
+                            .id("player-title")
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .text_color(theme::text(&p))
+                            .cursor_pointer()
+                            .on_click({
+                                let content = content.clone();
+                                move |_, _, cx| {
+                                    content.update(cx, |content, cx| content.toggle_playing(cx));
+                                }
+                            })
+                            .child(title),
+                    )
+                    .when(trial, |row| {
+                        row.child(div().flex_none().child(widgets::badge(
+                            strings::trial(),
+                            &p,
+                        )))
+                    }),
+            )
+            .child(
+                div()
+                    .max_w(px(180.))
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(theme::muted(&p))
+                    .child(artist),
+            );
+
+        let left = div()
+            .w(px(260.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(cover)
+            .child(metadata)
+            .child(like_button);
+
+        // Center: transport + progress.
+        let shuffle_action = {
+            let playback = playback.clone();
+            Rc::new(move |cx: &mut App| {
+                playback.update(cx, |playback, cx| playback.toggle_shuffle(cx));
+            })
+        };
+        let prev_action = {
+            let playback = playback.clone();
+            Rc::new(move |cx: &mut App| {
+                playback.update(cx, |playback, cx| playback.skip_previous(cx));
+            })
+        };
+        let next_action = {
+            let playback = playback.clone();
+            Rc::new(move |cx: &mut App| {
+                playback.update(cx, |playback, cx| playback.skip_next(cx));
+            })
+        };
+        let repeat_action = {
+            let playback = playback.clone();
+            Rc::new(move |cx: &mut App| {
+                playback.update(cx, |playback, cx| playback.cycle_repeat(cx));
+            })
+        };
+        let toggle_action = {
+            let playback = playback.clone();
+            Rc::new(move |cx: &mut App| {
+                playback.update(cx, |playback, cx| playback.toggle_playback(cx));
+            })
+        };
+
+        let transport = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .child(player_icon_button(
+                "player-shuffle",
+                IconName::Shuffle,
+                shuffle,
+                shuffle_action,
+                &p,
+            ))
+            .child(player_icon_button(
+                "player-prev",
+                IconName::SkipBack,
+                false,
+                prev_action,
+                &p,
+            ))
+            .child(widgets::transport_button(
+                "player-toggle",
+                if playing {
+                    IconName::Pause
+                } else {
+                    IconName::Play
+                },
+                40.,
+                &p,
+                move |_, _, cx| toggle_action(cx),
+            ))
+            .child(player_icon_button(
+                "player-next",
+                IconName::SkipForward,
+                false,
+                next_action,
+                &p,
+            ))
+            .child(player_icon_button(
+                "player-repeat",
+                repeat_icon,
+                repeat_active,
+                repeat_action,
+                &p,
+            ));
+
+        let progress_row = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .w(px(44.))
+                    .text_size(px(11.))
+                    .text_color(theme::muted(&p))
+                    .text_align(gpui_kit::TextAlign::Right)
+                    .child(position_label),
+            )
+            .child(
+                DtkSlider::new(&self.progress)
+                    .length(slider_length)
+                    .disabled(!can_play),
+            )
+            .child(
+                div()
+                    .w(px(44.))
+                    .text_size(px(11.))
+                    .text_color(theme::muted(&p))
+                    .child(duration_label),
+            );
+
+        let center = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(2.))
+            .child(transport)
+            .child(progress_row);
+
+        // Right: panels, volume, more.
+        let queue_action = {
+            let shell = shell.clone();
+            Rc::new(move |cx: &mut App| {
+                let _ = shell.update(cx, |shell, cx| shell.toggle_panel(Panel::Queue, cx));
+            })
+        };
+        let lyrics_action = {
+            let shell = shell.clone();
+            Rc::new(move |cx: &mut App| {
+                let _ = shell.update(cx, |shell, cx| shell.toggle_panel(Panel::Lyrics, cx));
+            })
+        };
+
+        let mute_action = {
+            let playback = playback.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                playback.update(cx, |playback, cx| playback.toggle_muted(cx));
+            }
+        };
+
+        let more_action = {
+            let shell = shell.clone();
+            move |event: &gpui_kit::MouseDownEvent, _: &mut Window, cx: &mut App| {
+                let position = event.position;
+                let shell = shell.clone();
+                let shell_for_now_playing = shell.clone();
+                let shell_for_queue = shell.clone();
+                let shell_for_lyrics = shell.clone();
+                let shell_for_settings = shell.clone();
+                menu::open(
+                    position,
+                    vec![
+                        menu::MenuItem::new(tr("Now playing", "播放详情"))
+                            .icon(IconName::Disc3)
+                            .on_select(move |_, cx| {
+                                let _ = shell_for_now_playing.update(cx, |shell, cx| {
+                                    shell.content.update(cx, |content, cx| {
+                                        content.show_playing(true, cx)
+                                    });
+                                    cx.notify();
+                                });
+                            }),
+                        menu::MenuItem::new(tr("Play queue", "播放队列"))
+                            .icon(IconName::ListMusic)
+                            .on_select(move |_, cx| {
+                                let _ = shell_for_queue.update(cx, |shell, cx| {
+                                    shell.toggle_panel(Panel::Queue, cx)
+                                });
+                            }),
+                        menu::MenuItem::new(tr("Lyrics", "歌词"))
+                            .icon(IconName::MicVocal)
+                            .on_select(move |_, cx| {
+                                let _ = shell_for_lyrics
+                                    .update(cx, |shell, cx| shell.toggle_panel(Panel::Lyrics, cx));
+                            }),
+                        menu::MenuItem::new(tr("Settings", "设置"))
+                            .icon(IconName::Settings)
+                            .separator_before()
+                            .on_select(move |_, cx| {
+                                let page = Page::Settings;
+                                let _ = shell_for_settings.update(cx, |shell, cx| {
+                                    shell.content.update(cx, |content, cx| {
+                                        content.navigate(page, cx)
+                                    });
+                                });
+                            }),
+                    ],
+                    cx,
+                );
+            }
+        };
+
+        let right = div()
+            .w(px(280.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(4.))
+            .child(player_icon_button(
+                "player-queue",
+                IconName::ListMusic,
+                self.panel == Panel::Queue,
+                queue_action,
+                &p,
+            ))
+            .child(player_icon_button(
+                "player-lyrics",
+                IconName::MicVocal,
+                self.panel == Panel::Lyrics,
+                lyrics_action,
+                &p,
+            ))
+            .child(
+                div()
+                    .id("player-mute")
+                    .size(px(32.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |button| button.bg(hover))
+                    .on_click(mute_action)
+                    .child(crate::ui::icons::icon(
+                        volume_icon,
+                        16.,
+                        theme::muted(&p),
+                    )),
+            )
+            .child(
+                div()
+                    .w(px(96.))
+                    .child(DtkSlider::new(&self.volume).length(80.)),
+            )
+            .child(
+                div()
+                    .id("player-more")
+                    .size(px(32.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |button| button.bg(hover))
+                    .on_mouse_down(MouseButton::Left, more_action)
+                    .child(crate::ui::icons::icon(
+                        IconName::EllipsisVertical,
+                        16.,
+                        theme::muted(&p),
+                    )),
+            );
+
+        div()
+            .h(px(theme::PLAYER_BAR_HEIGHT))
+            .flex_shrink_0()
+            .w_full()
+            .border_t_1()
+            .border_color(theme::separator(&p))
+            .bg(p.window().to_hsla())
+            .px(px(18.))
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .child(left)
+            .child(center)
+            .child(right)
+            .into_any_element()
+    }
+
+    fn render_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.menu_open {
+            return None;
+        }
+        let _p = cx.dtk_palette().clone();
+        let size_mode = cx.dtk_theme().size_mode();
+        let tb_h = titlebar_height_for(size_mode);
+        let items = shell_menu_items(self.theme_mode);
+        let font_family = cx.dtk_font().effective_family();
+        let menu_width = menu_width_for_items_for(
+            size_mode,
+            items
+                .iter()
+                .map(|item| (item.label().as_ref(), item.is_submenu())),
+            |text| {
+                measure_text_width(
+                    window,
+                    text,
+                    &font_family,
+                    dtk_widgets::MENU_FONT_SIZE,
+                )
+            },
+        );
+        let right_width = titlebar_right_width(
+            default_window_buttons(true).len(),
+            window_button_size_for(size_mode),
+            0.0,
+        );
+        let shell = cx.entity().downgrade();
+        let dismiss = shell.clone();
+        let hover_shell = shell.clone();
+        let close_shell = shell.clone();
+        let select_shell = shell.clone();
+        let menu = dtk_widgets::TitlebarMenu::new("romus-titlebar-menu")
+            .items(items)
+            .open_submenu(self.menu_submenu)
+            .submenu_left(true)
+            .on_hover_item(move |index, _, cx| {
+                let next = (index == SUBMENU_THEME).then_some(SUBMENU_THEME);
+                let _ = hover_shell.update(cx, |shell, cx| {
+                    if shell.menu_submenu != next {
+                        shell.menu_submenu = next;
+                        cx.notify();
+                    }
+                });
+            })
+            .on_close_submenu(move |_, cx| {
+                let _ = close_shell.update(cx, |shell, cx| {
+                    if shell.menu_submenu.take().is_some() {
+                        cx.notify();
+                    }
+                });
+            })
+            .on_item(move |action, _, cx| {
+                let _ = select_shell.update(cx, |shell, cx| {
+                    shell.menu_open = false;
+                    shell.menu_submenu = None;
+                    match action {
+                        ACTION_LIGHT => shell.apply_theme_mode(ThemeMode::Light, cx),
+                        ACTION_DARK => shell.apply_theme_mode(ThemeMode::Dark, cx),
+                        ACTION_SYSTEM => shell.apply_theme_mode(ThemeMode::System, cx),
+                        ACTION_SETTINGS => {
+                            shell.content.update(cx, |content, cx| {
+                                content.navigate(Page::Settings, cx)
+                            });
+                        }
+                        ACTION_ABOUT => shell.about_open = true,
+                        ACTION_QUIT => cx.quit(),
+                        _ => {}
+                    }
+                    cx.notify();
+                });
+            });
+        Some(
+            div()
+                .id("romus-menu-dismiss")
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .id("romus-menu-dismiss-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .on_click(move |_, _, cx| {
+                            let _ = dismiss.update(cx, |shell, cx| {
+                                shell.menu_open = false;
+                                shell.menu_submenu = None;
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px((tb_h - 1.0) as f32))
+                        .right(px((right_width - menu_width) as f32))
+                        .child(menu),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_about(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.about_open {
+            return None;
+        }
+        let shell = cx.entity().downgrade();
+        let dialog = AboutDialog::new("romus-about")
+            .title(tr("About Romus", "关于 Romus"))
+            .product_icon(crate::ui::icons::logo(96.))
+            .product_name("Romus")
+            .version(env!("CARGO_PKG_VERSION"))
+            .description(tr(
+                "A local and online music player built with GPUI and the DTK widget library.",
+                "基于 GPUI 与 DTK 控件库的本地/在线音乐播放器。",
+            ))
+            .website_name("github.com/re2zero/romus")
+            .website_link("https://github.com/re2zero/romus")
+            .license(tr(
+                "This program is released under the MIT license.",
+                "本程序遵循 MIT 许可协议发布。",
+            ))
+            .on_close(move |_, _, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.about_open = false;
+                    cx.notify();
+                });
+            });
+        Some(
+            div()
+                .id("romus-about-overlay")
+                .absolute()
+                .inset_0()
+                .bg(gpui_kit::rgba(0x0000004d))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(dialog)
+                .into_any_element(),
+        )
+    }
+
+    fn render_name_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let kind = self.name_dialog.as_ref()?.clone();
+        let title = match &kind {
+            NameDialogKind::CreatePlaylist => tr("New playlist", "新建播放列表"),
+            NameDialogKind::RenamePlaylist(_) => tr("Rename playlist", "重命名播放列表"),
+        };
+        if self.name_input.is_none() || self.name_dialog_fresh {
+            self.name_dialog_fresh = false;
+            let initial = match &kind {
+                NameDialogKind::CreatePlaylist => String::new(),
+                NameDialogKind::RenamePlaylist(id) => self
+                    .playlists
+                    .read(cx)
+                    .playlists()
+                    .iter()
+                    .find(|playlist| &playlist.id == id)
+                    .map(|playlist| playlist.name.clone())
+                    .unwrap_or_default(),
+            };
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(tr("Playlist name", "播放列表名称"))
+                    .default_value(initial)
+            });
+            input.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.select_all(window, cx);
+            });
+            cx.subscribe(&input, |shell, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    shell.submit_name_dialog(cx);
+                }
+            })
+            .detach();
+            self.name_input = Some(input);
+        }
+        let input = self.name_input.clone()?;
+        let p = cx.dtk_palette().clone();
+        Some(
+            div()
+                .id("romus-name-dialog")
+                .absolute()
+                .inset_0()
+                .bg(gpui_kit::rgba(0x0000004d))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(380.))
+                        .p(px(20.))
+                        .rounded(px(12.))
+                        .bg(p.window().to_hsla())
+                        .border_1()
+                        .border_color(theme::separator(&p))
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.))
+                        .child(
+                            div()
+                                .text_size(px(16.))
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .text_color(theme::title(&p))
+                                .child(title),
+                        )
+                        .child(dtk_gpui::widgets::line_edit(&input, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(dtk_gpui::widgets::PushButton::new(
+                                    "name-cancel",
+                                    tr("Cancel", "取消"),
+                                )
+                                .on_click(cx.listener(|shell, _, _, cx| {
+                                    shell.name_dialog = None;
+                                    shell.name_input = None;
+                                    cx.notify();
+                                })))
+                                .child(dtk_gpui::widgets::PushButton::suggest(
+                                    "name-ok",
+                                    tr("OK", "确定"),
+                                )
+                                .on_click(cx.listener(
+                                    |shell, _, _window, cx| {
+                                        shell.submit_name_dialog(cx)
+                                    },
+                                ))),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+fn qr_element(data: &str, size: f32) -> AnyElement {
+    let Ok(code) = qrcode::QrCode::new(data.as_bytes()) else {
+        return div().into_any_element();
+    };
+    let width = code.width();
+    let colors = code.to_colors();
+    let quiet = 4usize;
+    let cell = size / (width + quiet * 2) as f32;
+    let mut grid = div().flex().flex_col();
+    for row in 0..width {
+        let mut line = div().flex().flex_row();
+        for column in 0..width {
+            let dark = colors[row * width + column] == qrcode::types::Color::Dark;
+            line = line.child(
+                div()
+                    .size(px(cell))
+                    .when(dark, |cell| cell.bg(gpui_kit::rgba(0x111111ff))),
+            );
+        }
+        grid = grid.child(line);
+    }
+    div()
+        .p(px(cell * quiet as f32))
+        .rounded(px(8.))
+        .bg(gpui_kit::rgba(0xffffffff))
+        .child(grid)
+        .into_any_element()
+}
+
+fn player_icon_button(
+    id: &'static str,
+    icon: IconName,
+    active: bool,
+    action: Rc<dyn Fn(&mut App)>,
+    p: &dtk_gpui::theme::Palette,
+) -> Stateful<gpui_kit::Div> {
+    let hover = theme::hover_background(p);
+    let color = if active {
+        theme::accent(p)
+    } else {
+        theme::text(p)
+    };
+    div()
+        .id(id)
+        .size(px(32.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |button| button.bg(hover))
+        .on_click(move |_, _, cx| action(cx))
+        .child(crate::ui::icons::icon(icon, 16., color))
+}
+
+fn shell_menu_items(mode: ThemeMode) -> Vec<TitlebarMenuItem> {
+    vec![
+        TitlebarMenuItem::new(tr("Theme", "主题")).children(vec![
+            TitlebarMenuItem::new(tr("Light", "浅色"))
+                .action(ACTION_LIGHT)
+                .checked(mode == ThemeMode::Light),
+            TitlebarMenuItem::new(tr("Dark", "深色"))
+                .action(ACTION_DARK)
+                .checked(mode == ThemeMode::Dark),
+            TitlebarMenuItem::new(tr("Follow system", "跟随系统"))
+                .action(ACTION_SYSTEM)
+                .checked(mode == ThemeMode::System),
+        ]),
+        TitlebarMenuItem::new(tr("Settings", "设置"))
+            .separator_before()
+            .action(ACTION_SETTINGS),
+        TitlebarMenuItem::new(tr("About", "关于"))
+            .separator_before()
+            .action(ACTION_ABOUT),
+        TitlebarMenuItem::new(tr("Quit", "退出"))
+            .separator_before()
+            .action(ACTION_QUIT),
+    ]
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.dtk_palette().clone();
+        let titlebar = self.render_titlebar(window, cx);
+        let sidebar = self.render_sidebar(cx);
+        let player_bar = self.render_player_bar(window, cx);
+        let content = self.content.clone();
+        let queue = self.render_queue_panel(cx);
+        let lyrics = self.render_lyrics_panel(cx);
+
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_row()
+            .when(self.sidebar_visible, |body| {
+                body.child(sidebar).child(widgets::vertical_divider(&p))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(content))
+                    .child(player_bar),
+            )
+            .when(self.panel == Panel::Queue, |body| {
+                body.child(widgets::vertical_divider(&p)).child(queue)
+            })
+            .when(self.panel == Panel::Lyrics, |body| {
+                body.child(widgets::vertical_divider(&p)).child(lyrics)
+            });
+
+        let mut root = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.window().to_hsla())
+            .text_color(theme::text(&p))
+            .font_family("Noto Sans CJK SC")
+            .child(titlebar)
+            .child(body)
+            .child(feedback::layer(cx));
+
+        if let Some(menu) = self.render_menu(window, cx) {
+            root = root.child(menu);
+        }
+        if let Some(about) = self.render_about(cx) {
+            root = root.child(about);
+        }
+        if let Some(dialog) = self.render_name_dialog(window, cx) {
+            root = root.child(dialog);
+        }
+        if let Some(confirm) = self.render_confirm_dialog(cx) {
+            root = root.child(confirm);
+        }
+        if let Some(login) = self.render_login_dialog(cx) {
+            root = root.child(login);
+        }
+        root.child(menu::layer(cx))
+    }
+}
+
+impl Shell {
+    fn render_queue_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        queue_panel::render(&self.playback, &p, cx)
+    }
+
+    fn render_lyrics_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        let snapshot = self.playback.read(cx).snapshot.clone();
+        lyrics_panel::render(&snapshot, &self.playback, &p)
+    }
+
+    fn render_login_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.login_open {
+            return None;
+        }
+        let p = cx.dtk_palette().clone();
+        let status = self.login_status;
+        let status_text: SharedString = match status {
+            None => tr("Requesting a login QR code…", "正在获取登录二维码…").into(),
+            Some(QrStatus::Waiting) => {
+                tr("Scan with the NetEase Cloud Music app", "请使用网易云音乐 App 扫码登录").into()
+            }
+            Some(QrStatus::Confirming) => {
+                tr("Confirm the login on your phone", "请在手机上确认登录").into()
+            }
+            Some(QrStatus::Expired) => tr("The QR code expired", "二维码已过期").into(),
+            Some(QrStatus::Authorized) => tr("Signed in", "登录成功").into(),
+        };
+        let qr: AnyElement = match &self.login_key {
+            Some(key) => qr_element(
+                &format!("https://music.163.com/login?codekey={key}"),
+                232.,
+            ),
+            None => div()
+                .size(px(232.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(dtk_gpui::widgets::Spinner::new("login-spinner"))
+                .into_any_element(),
+        };
+
+        let shell = cx.entity().downgrade();
+        let retry = shell.clone();
+        Some(
+            div()
+                .id("romus-login-overlay")
+                .absolute()
+                .inset_0()
+                .bg(gpui_kit::rgba(0x0000004d))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(360.))
+                        .p(px(22.))
+                        .rounded(px(12.))
+                        .bg(p.window().to_hsla())
+                        .border_1()
+                        .border_color(theme::separator(&p))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(14.))
+                        .child(
+                            div()
+                                .text_size(px(16.))
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .text_color(theme::title(&p))
+                                .child(tr("Sign in to NetEase Music", "登录网易云音乐")),
+                        )
+                        .child(qr)
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(theme::muted(&p))
+                                .child(status_text),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .when(status == Some(QrStatus::Expired), |row| {
+                                    row.child(
+                                        dtk_gpui::widgets::PushButton::suggest(
+                                            "login-retry",
+                                            tr("Refresh code", "刷新二维码"),
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            let _ = retry.update(cx, |shell, cx| {
+                                                shell.close_login(cx);
+                                                shell.open_login(cx);
+                                            });
+                                        }),
+                                    )
+                                })
+                                .child(
+                                    dtk_gpui::widgets::PushButton::new(
+                                        "login-cancel",
+                                        tr("Cancel", "取消"),
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        let _ = shell.update(cx, |shell, cx| {
+                                            shell.close_login(cx)
+                                        });
+                                    }),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_confirm_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let confirm = self.confirm.as_ref()?;
+        let p = cx.dtk_palette().clone();
+        let title = confirm.title.clone();
+        let message = confirm.message.clone();
+        let action = confirm.action.clone();
+        let shell = cx.entity().downgrade();
+        Some(
+            div()
+                .id("romus-confirm")
+                .absolute()
+                .inset_0()
+                .bg(gpui_kit::rgba(0x0000004d))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(400.))
+                        .p(px(20.))
+                        .rounded(px(12.))
+                        .bg(p.window().to_hsla())
+                        .border_1()
+                        .border_color(theme::separator(&p))
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.))
+                        .child(
+                            div()
+                                .text_size(px(16.))
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .text_color(theme::title(&p))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(theme::text(&p))
+                                .child(message),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(dtk_gpui::widgets::PushButton::new(
+                                    "confirm-cancel",
+                                    tr("Cancel", "取消"),
+                                )
+                                .on_click({
+                                    let shell = shell.clone();
+                                    move |_, _, cx| {
+                                        let _ = shell.update(cx, |shell, cx| {
+                                            shell.confirm = None;
+                                            cx.notify();
+                                        });
+                                    }
+                                }))
+                                .child(dtk_gpui::widgets::PushButton::warning(
+                                    "confirm-ok",
+                                    tr("Delete", "删除"),
+                                )
+                                .on_click({
+                                    let shell = shell.clone();
+                                    move |_, window, cx| {
+                                        let _ = shell.update(cx, |shell, cx| {
+                                            shell.confirm = None;
+                                            cx.notify();
+                                        });
+                                        action(window, cx);
+                                    }
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}

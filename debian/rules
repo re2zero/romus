@@ -1,6 +1,5 @@
 #!/usr/bin/make -f
 export DH_VERBOSE = 1
-export CARGO_NET_OFFLINE = true
 
 %:
 	dh $@
@@ -15,3 +14,8 @@ override_dh_auto_clean:
 override_dh_auto_install:
 	install -Dm755 target/release/romus debian/romus/usr/bin/romus
 	install -Dm644 debian/romus.desktop debian/romus/usr/share/applications/romus.desktop
+	install -Dm644 assets/icons/romus.svg debian/romus/usr/share/icons/hicolor/scalable/apps/romus.svg
+	for size in 16 22 24 32 48 64 128 256 512; do \
+		install -Dm644 debian/icons/hicolor/$${size}x$${size}/apps/romus.png \
+			debian/romus/usr/share/icons/hicolor/$${size}x$${size}/apps/romus.png; \
+	done

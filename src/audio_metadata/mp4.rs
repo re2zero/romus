@@ -4,13 +4,16 @@ use super::{
     AudioMetadata, EmbeddedArtwork, clean_text, merge_metadata, read_u32_be_at, year_part,
 };
 
-pub(super) fn read_mp4_metadata(file: File) -> std::io::Result<AudioMetadata> {
+pub(super) fn read_mp4_metadata(
+    file: File,
+    include_artwork: bool,
+) -> std::io::Result<AudioMetadata> {
     let mut data = Vec::new();
     file.take(8 * 1024 * 1024).read_to_end(&mut data)?;
-    Ok(parse_mp4_atoms(&data, 0))
+    Ok(parse_mp4_atoms(&data, 0, include_artwork))
 }
 
-fn parse_mp4_atoms(data: &[u8], depth: usize) -> AudioMetadata {
+fn parse_mp4_atoms(data: &[u8], depth: usize, include_artwork: bool) -> AudioMetadata {
     if depth > 8 {
         return AudioMetadata::default();
     }
@@ -43,14 +46,17 @@ fn parse_mp4_atoms(data: &[u8], depth: usize) -> AudioMetadata {
         }
         let payload = &data[offset + header_size..end];
         if atom_type == b"covr" {
-            metadata.artwork = parse_mp4_artwork(payload);
+            metadata.artwork_present = true;
+            if include_artwork {
+                metadata.artwork = parse_mp4_artwork(payload);
+            }
         } else if let Some(value) = parse_mp4_text_atom(atom_type, payload) {
             apply_mp4_value(&mut metadata, atom_type, value);
         } else if is_mp4_container(atom_type) {
             let nested = if atom_type == b"meta" && payload.len() > 4 {
-                parse_mp4_atoms(&payload[4..], depth + 1)
+                parse_mp4_atoms(&payload[4..], depth + 1, include_artwork)
             } else {
-                parse_mp4_atoms(payload, depth + 1)
+                parse_mp4_atoms(payload, depth + 1, include_artwork)
             };
             merge_metadata(&mut metadata, nested);
         }

@@ -1,12 +1,13 @@
-use gpui::{AssetSource, Result, SharedString};
-use gpui_icons::IconAssets;
-use rust_embed::RustEmbed;
 use std::borrow::Cow;
 
+use gpui_kit::{AssetSource, Result, SharedString};
+use rust_embed::RustEmbed;
+
+/// Application assets (logo and a few legacy SVG glyphs) with the GPUI Kit
+/// component assets as fallback.
 #[derive(RustEmbed)]
 #[folder = "assets"]
 #[include = "icons/*.svg"]
-#[include = "icons/android/*.svg"]
 pub struct AppAssets;
 
 impl AppAssets {
@@ -27,16 +28,18 @@ impl AssetSource for AppAssets {
             return Ok(None);
         }
         if let Some(file) = Self::get(path) {
-            Ok(Some(file.data))
-        } else {
-            IconAssets::new().load(path)
+            return Ok(Some(file.data));
         }
+        // The component default bundle only ships form-control icons; the
+        // transport glyphs used by the player come from the full Lucide
+        // catalog, so use `AllAssets` as the fallback.
+        gpui_kit::assets::AllAssets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         Ok(Self::iter()
             .filter_map(|item| item.starts_with(path).then(|| item.into()))
-            .chain(IconAssets::new().list(path)?)
+            .chain(gpui_kit::assets::AllAssets.list(path)?)
             .collect())
     }
 }

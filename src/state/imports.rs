@@ -1,8 +1,8 @@
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
-use crate::ui::components::feedback as toast;
-use gpui::{Entity, EventEmitter, PathPromptOptions, Task, Window};
-use gpui_tokio::Tokio;
+use crate::ui::feedback as toast;
+use gpui_kit::{Entity, EventEmitter, PathPromptOptions, Task, Window};
+use crate::runtime::Tokio;
 use uuid::Uuid;
 
 use crate::services::{
@@ -52,7 +52,7 @@ pub struct ImportManager {
 }
 
 impl ImportManager {
-    pub fn new(_cx: &mut gpui::Context<Self>) -> Self {
+    pub fn new(_cx: &mut gpui_kit::Context<Self>) -> Self {
         Self {
             items: Vec::new(),
             workers: HashMap::new(),
@@ -71,7 +71,7 @@ impl ImportManager {
                 .all(|item| matches!(item.state, ImportState::Completed | ImportState::Failed))
     }
 
-    pub fn select_files(&mut self, cx: &mut gpui::Context<Self>) {
+    pub fn select_files(&mut self, cx: &mut gpui_kit::Context<Self>) {
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -90,13 +90,13 @@ impl ImportManager {
         .detach();
     }
 
-    pub fn clear(&mut self, cx: &mut gpui::Context<Self>) {
+    pub fn clear(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.workers.clear();
         self.items.clear();
         cx.notify();
     }
 
-    fn enqueue(&mut self, paths: Vec<PathBuf>, cx: &mut gpui::Context<Self>) {
+    fn enqueue(&mut self, paths: Vec<PathBuf>, cx: &mut gpui_kit::Context<Self>) {
         let mut item_ids = Vec::new();
         for path in paths {
             if !path.is_file() {
@@ -122,7 +122,7 @@ impl ImportManager {
         cx.notify();
     }
 
-    fn start(&mut self, item_id: Uuid, cx: &mut gpui::Context<Self>) {
+    fn start(&mut self, item_id: Uuid, cx: &mut gpui_kit::Context<Self>) {
         let Some(item) = self.items.iter().find(|item| item.id == item_id) else {
             return;
         };
@@ -201,7 +201,7 @@ impl ImportManager {
         })
     }
 
-    fn start_waiting_lyrics_if_audio_idle(&mut self, cx: &mut gpui::Context<Self>) {
+    fn start_waiting_lyrics_if_audio_idle(&mut self, cx: &mut gpui_kit::Context<Self>) {
         if self.has_pending_audio() {
             return;
         }
@@ -220,7 +220,7 @@ impl ImportManager {
         &mut self,
         item_id: Uuid,
         message: &'static str,
-        cx: &mut gpui::Context<Self>,
+        cx: &mut gpui_kit::Context<Self>,
     ) {
         if let Some(item) = self.items.iter_mut().find(|item| item.id == item_id) {
             item.state = ImportState::Failed;
@@ -231,7 +231,7 @@ impl ImportManager {
         cx.notify();
     }
 
-    fn finish_if_idle(&mut self, cx: &mut gpui::Context<Self>) {
+    fn finish_if_idle(&mut self, cx: &mut gpui_kit::Context<Self>) {
         if !self.is_idle() {
             return;
         }
@@ -284,7 +284,7 @@ impl ImportManager {
         self.schedule_cleanup(cx);
     }
 
-    fn schedule_cleanup(&mut self, cx: &mut gpui::Context<Self>) {
+    fn schedule_cleanup(&mut self, cx: &mut gpui_kit::Context<Self>) {
         if !self.is_idle() {
             return;
         }
@@ -487,7 +487,7 @@ fn is_lrc(path: &std::path::Path) -> bool {
 pub fn show_picker<C: 'static>(
     manager: Entity<ImportManager>,
     _window: &mut Window,
-    cx: &mut gpui::Context<C>,
+    cx: &mut gpui_kit::Context<C>,
 ) {
     manager.update(cx, |manager, cx| manager.select_files(cx));
 }

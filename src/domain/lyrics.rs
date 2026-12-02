@@ -1,6 +1,6 @@
 use std::{ops::Range, sync::Arc, time::Duration};
 
-use gpui::SharedString;
+use gpui_kit::SharedString;
 
 #[derive(Clone, Debug)]
 pub struct LyricWord {
