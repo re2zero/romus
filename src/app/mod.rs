@@ -1,5 +1,6 @@
 //! Application root: DTK window shell and page routing.
 
+pub mod mini_player;
 pub mod pages;
 pub mod shell;
 pub mod system_theme;
@@ -7,7 +8,9 @@ pub mod system_theme;
 use dtk_gpui::theme::ColorType;
 use dtk_gpui::widgets::WindowFrame;
 use gpui_kit::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
+    AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, ParentElement, Render,
+    SharedString, Styled, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowOptions, px, size,
 };
 
 use crate::services::config::ThemePreference;
@@ -62,6 +65,47 @@ impl MusicApp {
         let shell = cx.new(|cx| Shell::new(window, theme_mode, cx));
         Self { shell }
     }
+
+    /// Wraps a shell that outlived its previous window, as happens when the
+    /// mini player hands control back to the main window.
+    pub fn from_shell(shell: Entity<Shell>) -> Self {
+        Self { shell }
+    }
+}
+
+/// Window options shared by the startup window and the window restored from
+/// the mini player.
+pub fn main_window_options(window_bounds: WindowBounds) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(window_bounds),
+        titlebar: Some(TitlebarOptions {
+            title: Some(SharedString::from("Romus")),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        // The DTK window shell draws its own title bar; the surface must be
+        // transparent so the rounded corners are not filled by an opaque
+        // client background.
+        window_decorations: Some(WindowDecorations::Client),
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("romus".to_owned()),
+        window_min_size: Some(size(px(900.), px(600.))),
+        ..Default::default()
+    }
+}
+
+/// Opens a main window around an existing shell, reusing all page and playback
+/// state instead of constructing a new application.
+pub fn open_main_window(
+    shell: Entity<Shell>,
+    window_bounds: WindowBounds,
+    cx: &mut App,
+) -> anyhow::Result<AnyWindowHandle> {
+    let handle = cx.open_window(main_window_options(window_bounds), move |window, cx| {
+        window.set_window_title("Romus");
+        cx.new(|_| MusicApp::from_shell(shell))
+    })?;
+    Ok(handle.into())
 }
 
 impl Render for MusicApp {

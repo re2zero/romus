@@ -1,6 +1,6 @@
 [package]
 name = "gpui-apple-music-demo"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 license = "MIT"
 readme = "README.md"
@@ -92,3 +92,7 @@ smol_str = { opt-level = 3 }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5.19"
+# The floating mini player uses the EWMH _NET_WM_STATE_ABOVE hint for
+# always-on-top, which GPUI does not expose portably.
+raw-window-handle = "0.6"
+xcb = "1.7"

@@ -2215,7 +2215,7 @@ dependencies = [
 
 [[package]]
 name = "gpui-apple-music-demo"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -2236,6 +2236,7 @@ dependencies = [
  "num-bigint",
  "qrcode",
  "rand 0.8.8",
+ "raw-window-handle",
  "reqwest",
  "rust-embed",
  "serde",
@@ -2249,6 +2250,7 @@ dependencies = [
  "toml_edit 0.25.13+spec-1.1.0",
  "uuid",
  "x25519-dalek",
+ "xcb",
  "zbus",
 ]
 

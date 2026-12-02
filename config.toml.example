@@ -20,6 +20,15 @@ quality = "exhigh"
 # 启动时恢复上次的播放队列与进度。
 resume_session = true
 
+[mini_player]
+# Keep the floating player above other windows (X11).
+# 让浮动迷你播放器保持在其它窗口之上（X11）。
+pinned = true
+
+# Background opacity of the floating player, from 0.4 to 1.0.
+# 浮动迷你播放器的背景透明度，范围 0.4 到 1.0。
+opacity = 0.7
+
 [logging]
 directory = "~/.local/state/romus/logs"
 filter = "info,gpui_kit::window=off,wgpu=error,blade_graphics=error,naga=error,zbus=error,sum_tree=error,tracing::span=error,romus=debug"

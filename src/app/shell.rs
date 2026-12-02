@@ -13,7 +13,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, Stateful, Styled, Task, Window, div, prelude::*, px,
+    ParentElement, Render, SharedString, Stateful, Styled, Task, Window, WindowBounds, div,
+    prelude::*, px,
 };
 
 use crate::{
@@ -66,6 +67,7 @@ pub struct Shell {
     progress_sync: f32,
     seek_task: Option<Task<()>>,
     mini_window: Option<AnyWindowHandle>,
+    main_bounds: WindowBounds,
     about_open: bool,
     name_dialog: Option<NameDialogKind>,
     name_input: Option<Entity<InputState>>,
@@ -225,6 +227,7 @@ impl Shell {
             progress_sync: 0.,
             seek_task: None,
             mini_window: None,
+            main_bounds: window.window_bounds(),
             about_open: false,
             name_dialog: None,
             name_input: None,
@@ -243,6 +246,31 @@ impl Shell {
             .content
             .update(cx, |content, cx| content.signed_in(cx));
         shell
+    }
+
+    /// Bounds to restore the main window with after the mini player closes.
+    pub(crate) fn main_bounds(&self) -> WindowBounds {
+        self.main_bounds
+    }
+
+    /// Forgets the mini player without reopening the main window.
+    pub(crate) fn clear_mini_window(&mut self) {
+        self.mini_window = None;
+    }
+
+    /// Forgets the mini player, reporting whether one was still tracked.
+    pub(crate) fn take_mini_window(&mut self) -> Option<AnyWindowHandle> {
+        self.mini_window.take()
+    }
+
+    /// Whether the mini player is still the current floating window.
+    pub(crate) fn has_mini_window(&self) -> bool {
+        self.mini_window.is_some()
+    }
+
+    /// Tracks a mini player window that survived a failed restore.
+    pub(crate) fn track_mini_window(&mut self, handle: AnyWindowHandle) {
+        self.mini_window = Some(handle);
     }
 
     fn on_page_event(&mut self, event: PageEvent, cx: &mut Context<Self>) {
@@ -434,8 +462,17 @@ impl Shell {
             // The user closed the floating window with the window manager.
             self.mini_window = None;
         }
-        match crate::ui::mini_player::open(self.playback.clone(), window, cx) {
-            Ok(handle) => self.mini_window = Some(handle),
+        self.main_bounds = window.window_bounds();
+        let shell = cx.entity();
+        match crate::app::mini_player::open(shell, self.playback.clone(), window, cx) {
+            Ok(handle) => {
+                self.mini_window = Some(handle);
+                self.volume_open = false;
+                self.menu_open = false;
+                self.menu_submenu = None;
+                // The main window and the mini player are mutually exclusive.
+                window.remove_window();
+            }
             Err(error) => {
                 log::error!("unable to open the mini player: {error:#}");
                 feedback::error(

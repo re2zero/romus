@@ -2,16 +2,13 @@ use flexi_logger::{
     Cleanup, Criterion, Duplicate, FileSpec, Logger, Naming, colored_detailed_format,
     detailed_format,
 };
-use gpui_kit::{
-    App, AppContext, Bounds, SharedString, TitlebarOptions, WindowBackgroundAppearance,
-    WindowBounds, WindowDecorations, WindowOptions, px, size,
-};
 use gpui_apple_music_demo::{
-    app::{MusicApp, ThemeMode},
+    app::{MusicApp, ThemeMode, main_window_options},
     resources::assets::AppAssets,
     services::config::LoadedClientConfig,
     services::session::SessionStore,
 };
+use gpui_kit::{App, AppContext, Bounds, WindowBounds, px, size};
 use std::{fs, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -63,22 +60,7 @@ fn main() -> ExitCode {
 
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some(SharedString::from("Romus")),
-                        appears_transparent: true,
-                        traffic_light_position: None,
-                    }),
-                    // The DTK window shell draws its own title bar; the
-                    // surface must be transparent so the rounded corners are
-                    // not filled by an opaque client background.
-                    window_decorations: Some(WindowDecorations::Client),
-                    window_background: WindowBackgroundAppearance::Transparent,
-                    app_id: Some("romus".to_owned()),
-                    window_min_size: Some(size(px(900.), px(600.))),
-                    ..Default::default()
-                },
+                main_window_options(WindowBounds::Windowed(bounds)),
                 move |window, cx| {
                     window.set_window_title("Romus");
                     cx.new(|cx| MusicApp::new(window, theme_mode, cx))

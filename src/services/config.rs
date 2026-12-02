@@ -18,6 +18,7 @@ pub struct ClientConfig {
     pub theme: ThemePreference,
     pub online: OnlineConfig,
     pub playback: PlaybackConfig,
+    pub mini_player: MiniPlayerConfig,
     pub logging: LoggingConfig,
     pub fonts: FontsConfig,
     /// Kept for backwards compatibility with configs written before the DTK
@@ -74,6 +75,24 @@ impl Default for PlaybackConfig {
     fn default() -> Self {
         Self {
             resume_session: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MiniPlayerConfig {
+    /// Keep the floating player above other windows.
+    pub pinned: bool,
+    /// Background opacity of the floating player, from 0.4 to 1.0.
+    pub opacity: f32,
+}
+
+impl Default for MiniPlayerConfig {
+    fn default() -> Self {
+        Self {
+            pinned: true,
+            opacity: 0.7,
         }
     }
 }
@@ -257,6 +276,30 @@ impl LoadedClientConfig {
         crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
             .with_context(|| format!("failed to save client config {}", self.path.display()))
     }
+
+    /// Persists the floating player preferences, creating the `[mini_player]`
+    /// table in configs written before the section existed.
+    pub fn save_mini_player_preferences(&self, pinned: bool, opacity: f32) -> Result<()> {
+        let contents = fs::read_to_string(&self.path)
+            .with_context(|| format!("failed to read client config {}", self.path.display()))?;
+        let mut document = contents
+            .parse::<toml_edit::DocumentMut>()
+            .with_context(|| format!("invalid client config {}", self.path.display()))?;
+        let table = document.as_table_mut();
+        let mini_player = table
+            .entry("mini_player")
+            .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+        let mini_player = mini_player.as_table_mut().with_context(|| {
+            format!(
+                "mini_player must be a table in client config {}",
+                self.path.display()
+            )
+        })?;
+        mini_player["pinned"] = toml_edit::value(pinned);
+        mini_player["opacity"] = toml_edit::value(f64::from(opacity.clamp(0.4, 1.0)));
+        crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
+            .with_context(|| format!("failed to save client config {}", self.path.display()))
+    }
 }
 
 impl gpui_kit::Global for LoadedClientConfig {}
@@ -274,6 +317,9 @@ impl ClientConfig {
         }
         if self.logging.retained_files == 0 {
             bail!("logging.retained_files must be greater than zero");
+        }
+        if !(0.0..=1.0).contains(&self.mini_player.opacity) {
+            bail!("mini_player.opacity must be between 0 and 1");
         }
         Ok(())
     }

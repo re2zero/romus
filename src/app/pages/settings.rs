@@ -1,11 +1,13 @@
 //! Settings: appearance, language, playback, online music and storage.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use dtk_gpui::theme::ActiveDtkTheme;
+use dtk_gpui::widgets::Slider as DtkSlider;
+use gpui_kit::component::slider::SliderState;
 use gpui_kit::{
-    AnyElement, Context, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled,
-    Window, div, prelude::*, px,
+    AnyElement, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString,
+    Styled, Task, Window, div, prelude::*, px,
 };
 
 use crate::{
@@ -29,6 +31,9 @@ pub struct SettingsPage {
     hide_unplayable_vip: bool,
     quality: Quality,
     resume_session: bool,
+    mini_opacity: f32,
+    mini_opacity_slider: Entity<SliderState>,
+    mini_opacity_save: Option<Task<()>>,
     cache_directory: PathBuf,
     cache_bytes: u64,
 }
@@ -37,18 +42,82 @@ impl EventEmitter<PageEvent> for SettingsPage {}
 
 impl SettingsPage {
     pub fn new(cx: &mut Context<Self>, services: Services) -> Self {
-        let config = cx.try_global::<LoadedClientConfig>();
+        let config = cx.try_global::<LoadedClientConfig>().cloned();
         let online = online::shared();
-        Self {
+        let mini_opacity = config
+            .as_ref()
+            .map(|config| config.config.mini_player.opacity)
+            .unwrap_or(0.7)
+            .clamp(0.4, 1.0);
+        let mini_opacity_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.4)
+                .max(1.0)
+                .step(0.05)
+                .default_value(mini_opacity)
+        });
+        let page = Self {
             services,
-            theme: config.map_or_default(|config| config.config.theme),
-            language: config.map_or_default(|config| config.config.language),
-            hide_unplayable_vip: config.map_or(false, |config| config.hide_unplayable_vip()),
-            quality: config.map_or_else(|| online.quality(), |config| config.config.online.quality),
-            resume_session: config.is_none_or(|config| config.config.playback.resume_session),
+            theme: config.as_ref().map_or_default(|config| config.config.theme),
+            language: config
+                .as_ref()
+                .map_or_default(|config| config.config.language),
+            hide_unplayable_vip: config
+                .as_ref()
+                .map_or(false, |config| config.hide_unplayable_vip()),
+            quality: config
+                .as_ref()
+                .map_or_else(|| online.quality(), |config| config.config.online.quality),
+            resume_session: config
+                .as_ref()
+                .is_none_or(|config| config.config.playback.resume_session),
+            mini_opacity,
+            mini_opacity_slider,
+            mini_opacity_save: None,
             cache_directory: online.cache_directory().to_owned(),
             cache_bytes: online.cache_size(),
-        }
+        };
+        let slider = page.mini_opacity_slider.clone();
+        cx.observe(&slider, |page, _, cx| {
+            let value = page
+                .mini_opacity_slider
+                .read(cx)
+                .value()
+                .start()
+                .clamp(0.4, 1.0);
+            if (value - page.mini_opacity).abs() <= 0.0006 {
+                return;
+            }
+            page.mini_opacity = value;
+            page.mini_opacity_save = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                let Some(this) = this.upgrade() else {
+                    return;
+                };
+                this.update(cx, |page, cx| {
+                    page.mini_opacity_save = None;
+                    let Some(mut loaded) = cx.try_global::<LoadedClientConfig>().cloned() else {
+                        return;
+                    };
+                    let pinned = loaded.config.mini_player.pinned;
+                    if let Err(error) =
+                        loaded.save_mini_player_preferences(pinned, page.mini_opacity)
+                    {
+                        crate::ui::feedback::error(error.to_string(), cx);
+                        return;
+                    }
+                    loaded.config.mini_player.opacity = page.mini_opacity;
+                    cx.set_global(loaded);
+                    // Repaint an open mini player with the new background alpha.
+                    cx.refresh_windows();
+                    cx.notify();
+                });
+            }));
+        })
+        .detach();
+        page
     }
 
     fn card(
@@ -411,6 +480,46 @@ impl Render for SettingsPage {
             )
         };
 
+        let mini_opacity_percent = (self.mini_opacity * 100.).round() as i32;
+        let mini_player_card = self.card(
+            &p,
+            tr("Mini player", "迷你播放器"),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(theme::text(&p))
+                                .child(tr("Background opacity", "背景透明度")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme::muted(&p))
+                                .child(format!("{mini_opacity_percent}%")),
+                        ),
+                )
+                .child(DtkSlider::new(&self.mini_opacity_slider).length(320.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::muted(&p))
+                        .child(tr(
+                            "The floating mini player shows the desktop through its background.",
+                            "浮动迷你播放器的背景会透出桌面。",
+                        )),
+                )
+                .into_any_element(),
+        );
+
         let cache_bytes = self.cache_bytes;
         let cache_path: SharedString = self.cache_directory.display().to_string().into();
         let storage_card = {
@@ -673,6 +782,7 @@ impl Render for SettingsPage {
                     .child(theme_card)
                     .child(language_card)
                     .child(playback_card)
+                    .child(mini_player_card)
                     .child(online_card)
                     .child(storage_card)
                     .child(account_card)
