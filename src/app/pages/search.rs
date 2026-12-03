@@ -115,6 +115,24 @@ impl SearchPage {
         }));
     }
 
+    /// Re-runs the search immediately, bypassing the debounce and the
+    /// "same query" short-circuit used while typing.
+    pub fn search_now(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
+        let query = query.into();
+        if query.trim().is_empty() {
+            self.set_query(query, cx);
+            return;
+        }
+        self.query = query;
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.task = None;
+        // An explicit submit shows the loading state again, so pressing
+        // Enter is visibly acknowledged even when the query is unchanged.
+        self.searched = false;
+        self.load(generation, cx);
+    }
+
     fn load(&mut self, generation: u64, cx: &mut Context<Self>) {
         let Ok(api) = library_api(cx) else {
             self.loading = false;

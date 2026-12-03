@@ -250,7 +250,16 @@ impl PageHost {
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        self.playing = false;
         let Some(previous) = self.history.pop() else {
+            // Nothing to pop (e.g. a page opened before any navigation):
+            // fall back to Home so the control is never a dead end.
+            if self.selected != Page::Home {
+                self.selected = Page::Home;
+                self.ensure_page(Page::Home, cx);
+                cx.emit(PageEvent::Navigate(Page::Home));
+            }
+            cx.notify();
             return;
         };
         self.selected = previous.clone();
@@ -368,6 +377,23 @@ impl PageHost {
         if !query.trim().is_empty() && self.selected != Page::Search {
             self.navigate(Page::Search, cx);
         } else if self.selected == Page::Search {
+            cx.notify();
+        }
+    }
+
+    /// Runs the search immediately, even when the query text did not change.
+    pub fn submit_search(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
+        let query = query.into();
+        if query.trim().is_empty() {
+            self.set_search_query(query, cx);
+            return;
+        }
+        self.search
+            .update(cx, |page, cx| page.search_now(query, cx));
+        if self.selected != Page::Search {
+            self.navigate(Page::Search, cx);
+        } else {
+            self.playing = false;
             cx.notify();
         }
     }

@@ -112,10 +112,17 @@ impl Shell {
         let content_for_search = content.clone();
         let search_for_events = search.clone();
         cx.subscribe(&search, move |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                let query = search_for_events.read(cx).value().to_string();
-                content_for_search.update(cx, |host, cx| host.set_search_query(query, cx));
-            }
+            let query = match event {
+                InputEvent::Change => {
+                    let query = search_for_events.read(cx).value().to_string();
+                    content_for_search
+                        .update(cx, |host, cx| host.set_search_query(query.clone(), cx));
+                    return;
+                }
+                InputEvent::PressEnter { .. } => search_for_events.read(cx).value().to_string(),
+                _ => return,
+            };
+            content_for_search.update(cx, |host, cx| host.submit_search(query, cx));
         })
         .detach();
 
@@ -1981,6 +1988,7 @@ impl Render for Shell {
             });
 
         let mut root = div()
+            .id("romus-root")
             .relative()
             .size_full()
             .flex()
@@ -1988,6 +1996,17 @@ impl Render for Shell {
             .bg(p.window().to_hsla())
             .text_color(theme::text(&p))
             .font_family("Noto Sans CJK SC")
+            // Browser-style mouse back button (X11 buttons 8/9, Wayland
+            // BTN_BACK/BTN_SIDE). Capture at the root so it also works over
+            // inputs and other controls that stop mouse propagation.
+            .capture_any_mouse_down(cx.listener(
+                |shell, event: &gpui_kit::MouseDownEvent, _, cx| {
+                    if event.button == MouseButton::Navigate(gpui_kit::NavigationDirection::Back) {
+                        shell.content.update(cx, |content, cx| content.go_back(cx));
+                        cx.stop_propagation();
+                    }
+                },
+            ))
             .child(titlebar)
             .child(body)
             .child(feedback::layer(cx));

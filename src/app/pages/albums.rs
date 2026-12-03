@@ -474,8 +474,6 @@ impl AlbumsPage {
             name: album.name.clone(),
         });
 
-        let track_count = tracks.len();
-        let duration = tracks.iter().filter_map(|track| track.duration_ms).sum::<i64>();
         let play_tracks = tracks.clone();
         let play_all = {
             let playback = playback.clone();
@@ -498,87 +496,35 @@ impl AlbumsPage {
         };
 
         let back = {
-            let services = self.services.clone();
-            let hover = theme::hover_background(p);
-            div()
-                .id("album-back")
-                .size(px(32.))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |button| button.bg(hover))
-                .on_click(move |_, _, cx| services.go_back(cx))
-                .child(crate::ui::icons::icon(
-                    IconName::ArrowLeft,
-                    18.,
-                    theme::text(p),
-                ))
+            let services = services.clone();
+            widgets::back_button("album-back", p, move |_, _, cx| services.go_back(cx))
+                .into_any_element()
         };
 
-        let header = div()
-            .flex()
-            .items_end()
-            .gap(px(20.))
-            .child(cover::cover(artwork.as_ref(), 168., 10., p))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme::muted(p))
-                            .child(strings::album()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(30.))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .text_color(theme::title(p))
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .text_color(theme::text(p))
-                            .child(artist),
-                    )
-                    .when_some(meta, |column, meta| {
-                        column.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme::muted(p))
-                                .child(meta),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .pt(px(4.))
-                            .child(
-                                dtk_gpui::widgets::PushButton::suggest(
-                                    "album-play",
-                                    tr("Play", "播放"),
-                                )
-                                .disabled(tracks.is_empty())
-                                .on_click(play_all),
-                            )
-                            .child(widgets::text_button(
-                                "album-shuffle",
-                                tr("Shuffle", "随机播放"),
-                                p,
-                                shuffle_all,
-                            )),
-                    ),
-            );
+        let actions: Vec<AnyElement> = vec![
+            dtk_gpui::widgets::PushButton::suggest("album-play", tr("Play", "播放"))
+                .disabled(tracks.is_empty())
+                .on_click(play_all)
+                .into_any_element(),
+            widgets::text_button(
+                "album-shuffle",
+                tr("Shuffle", "随机播放"),
+                p,
+                shuffle_all,
+            )
+            .into_any_element(),
+        ];
+
+        let header = widgets::detail_header(
+            p,
+            cover::cover(artwork.as_ref(), 168., 10., p).into_any_element(),
+            strings::album(),
+            title,
+            (!artist.is_empty()).then_some(artist),
+            None,
+            meta.map(SharedString::from),
+            actions,
+        );
 
         let body: AnyElement = if loading {
             div()
@@ -594,7 +540,7 @@ impl AlbumsPage {
             widgets::empty_state(p, IconName::Music, tr("No tracks on this album", "专辑中没有歌曲"))
                 .into_any_element()
         } else {
-            let table = TrackTable::new(
+            TrackTable::new(
                 &tracks,
                 None,
                 self.play_handler(tracks.clone()),
@@ -604,37 +550,15 @@ impl AlbumsPage {
             .render(p)
             .rounded(px(8.))
             .border_1()
-            .border_color(theme::separator(p));
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme::muted(p))
-                        .child(theme::format_summary(track_count, duration)),
-                )
-                .child(table)
-                .into_any_element()
+            .border_color(theme::separator(p))
+            .into_any_element()
         };
 
-        let _ = (id, services);
-        div()
-            .id("album-detail-scroll")
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .w_full()
-                    .p(px(theme::PAGE_PAD))
-                    .flex()
-                    .flex_col()
-                    .gap(px(22.))
-                    .child(back)
-                    .child(header)
-                    .child(body),
-            )
-            .into_any_element()
+        let _ = id;
+        widgets::detail_page(
+            "album-detail-scroll",
+            back,
+            vec![header.into_any_element(), body],
+        )
     }
 }

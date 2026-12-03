@@ -349,6 +349,11 @@ impl PlaylistsPage {
         p: &dtk_gpui::theme::Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let back = {
+            let services = self.services.clone();
+            widgets::back_button("playlist-back", p, move |_, _, cx| services.go_back(cx))
+                .into_any_element()
+        };
         let Some(detail) = self.detail.as_ref() else {
             let body: AnyElement = if let Some(error) = &self.error {
                 widgets::empty_state(p, IconName::TriangleAlert, error.clone()).into_any_element()
@@ -361,11 +366,7 @@ impl PlaylistsPage {
                     .child(tr("Loading playlist…", "正在加载播放列表…"))
                     .into_any_element()
             };
-            return div()
-                .size_full()
-                .p(px(theme::PAGE_PAD))
-                .child(body)
-                .into_any_element();
+            return widgets::detail_page("playlist-detail-scroll", back, vec![body]);
         };
 
         let playlist = &detail.playlist;
@@ -403,83 +404,44 @@ impl PlaylistsPage {
             }
         };
 
-        let header = div()
-            .flex()
-            .items_end()
-            .gap(px(20.))
-            .child(
-                div()
-                    .size(px(152.))
-                    .flex_none()
-                    .rounded(px(10.))
-                    .bg(theme::overlay(p, 0.08))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(crate::ui::icons::icon(
-                        IconName::ListMusic,
-                        56.,
-                        theme::muted(p),
-                    )),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme::muted(p))
-                            .child(strings::playlist()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(30.))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .text_color(theme::title(p))
-                            .truncate()
-                            .child(name),
-                    )
-                    .when_some(description, |column, description| {
-                        column.child(
-                            div()
-                                .text_size(px(13.))
-                                .text_color(theme::muted(p))
-                                .truncate()
-                                .child(description),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme::muted(p))
-                            .child(summary),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .pt(px(4.))
-                            .child(
-                                dtk_gpui::widgets::PushButton::suggest(
-                                    "playlist-play",
-                                    tr("Play", "播放"),
-                                )
-                                .disabled(tracks.is_empty())
-                                .on_click(play_all),
-                            )
-                            .child(widgets::text_button(
-                                "playlist-shuffle",
-                                tr("Shuffle", "随机播放"),
-                                p,
-                                shuffle_all,
-                            )),
-                    ),
-            );
+        let header = widgets::detail_header(
+            p,
+            div()
+                .size(px(168.))
+                .flex_none()
+                .rounded(px(10.))
+                .bg(theme::overlay(p, 0.08))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(crate::ui::icons::icon(
+                    IconName::ListMusic,
+                    64.,
+                    theme::muted(p),
+                ))
+                .into_any_element(),
+            strings::playlist(),
+            name,
+            None,
+            description.map(SharedString::from),
+            Some(summary.into()),
+            vec![
+                dtk_gpui::widgets::PushButton::suggest(
+                    "playlist-play",
+                    tr("Play", "播放"),
+                )
+                .disabled(tracks.is_empty())
+                .on_click(play_all)
+                .into_any_element(),
+                widgets::text_button(
+                    "playlist-shuffle",
+                    tr("Shuffle", "随机播放"),
+                    p,
+                    shuffle_all,
+                )
+                .into_any_element(),
+            ],
+        );
 
         let table = TrackTable::new(
             &tracks,
@@ -513,20 +475,10 @@ impl PlaylistsPage {
             table.into_any_element()
         };
 
-        div()
-            .id("playlist-detail-scroll")
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .w_full()
-                    .p(px(theme::PAGE_PAD))
-                    .flex()
-                    .flex_col()
-                    .gap(px(22.))
-                    .child(header)
-                    .child(body),
-            )
-            .into_any_element()
+        widgets::detail_page(
+            "playlist-detail-scroll",
+            back,
+            vec![header.into_any_element(), body],
+        )
     }
 }

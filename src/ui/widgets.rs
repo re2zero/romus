@@ -2,13 +2,13 @@
 
 use dtk_gpui::theme::Palette;
 use gpui_kit::{
-    ClickEvent, Div, ElementId, Hsla, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    AnyElement, ClickEvent, Div, ElementId, Hsla, SharedString, Stateful, Window, div, prelude::*,
+    px,
 };
 
 use super::{
     icons::{self, IconName},
-    theme,
+    strings, theme,
 };
 
 /// A flat square icon button with a hover wash (DTK DIconButton, flat style).
@@ -32,6 +32,135 @@ pub fn icon_button(
         .hover(move |button| button.bg(hover))
         .on_click(on_click)
         .child(icons::icon(name, size, color))
+}
+
+/// The labeled back button shared by every detail page.
+pub fn back_button(
+    id: impl Into<ElementId>,
+    p: &Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> Stateful<Div> {
+    let color = theme::text(p);
+    let hover = theme::hover_background(p);
+    div()
+        .id(id)
+        .h(px(32.))
+        .px(px(10.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .text_color(color)
+        .hover(move |button| button.bg(hover))
+        .on_click(on_click)
+        .child(icons::icon(IconName::ArrowLeft, 16., color))
+        .child(strings::back())
+}
+
+/// Detail-page skeleton: a fixed back toolbar above a scrolling content column.
+pub fn detail_page(
+    id: impl Into<ElementId>,
+    back: AnyElement,
+    content: Vec<AnyElement>,
+) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex_none()
+                .px(px(theme::PAGE_PAD))
+                .pt(px(theme::PAGE_PAD))
+                .pb(px(10.))
+                .child(back),
+        )
+        .child(
+            div().id(id).flex_1().min_h_0().overflow_y_scroll().child(
+                div()
+                    .w_full()
+                    .px(px(theme::PAGE_PAD))
+                    .pb(px(theme::PAGE_PAD))
+                    .flex()
+                    .flex_col()
+                    .gap(px(20.))
+                    .children(content),
+            ),
+        )
+        .into_any_element()
+}
+
+/// Standard hero header used by album, artist and playlist detail pages.
+#[allow(clippy::too_many_arguments)]
+pub fn detail_header(
+    p: &Palette,
+    cover: AnyElement,
+    kind: impl Into<SharedString>,
+    title: impl Into<SharedString>,
+    subtitle: Option<SharedString>,
+    description: Option<SharedString>,
+    meta: Option<SharedString>,
+    actions: Vec<AnyElement>,
+) -> Div {
+    div().flex().items_end().gap(px(22.)).child(cover).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::muted(p))
+                    .child(kind.into()),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(30.))
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .text_color(theme::title(p))
+                    .child(title.into()),
+            )
+            .when_some(subtitle, |column, subtitle| {
+                column.child(
+                    div()
+                        .truncate()
+                        .text_size(px(14.))
+                        .text_color(theme::text(p))
+                        .child(subtitle),
+                )
+            })
+            .when_some(description, |column, description| {
+                column.child(
+                    div()
+                        .max_h(px(40.))
+                        .overflow_hidden()
+                        .text_size(px(13.))
+                        .text_color(theme::muted(p))
+                        .child(description),
+                )
+            })
+            .when_some(meta, |column, meta| {
+                column.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::muted(p))
+                        .child(meta),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .pt(px(4.))
+                    .children(actions),
+            ),
+    )
 }
 
 /// The round accent play/pause button used in the player bar.

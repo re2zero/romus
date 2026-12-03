@@ -1,3 +1,16 @@
+romus (0.3.3) unstable; urgency=medium
+
+  * Add a fixed "返回" toolbar to album, artist and every playlist detail
+    page (local playlists, liked songs, NetEase playlists and liked
+    songs), and unify their hero layout: cover, kind, title, creator or
+    description, metadata and play actions.
+  * Support the browser-style mouse back button (X11 buttons 8/9 and
+    Wayland BTN_BACK/BTN_SIDE) through the shared navigation history.
+  * Re-run the search when Enter is pressed again, even when the query
+    text did not change.
+
+ -- re2zero <yangwu@uniontech.com>  Thu, 03 Dec 2026 13:20:00 +0800
+
 romus (0.3.2) unstable; urgency=medium
 
   * Move the search field from the sidebar into the center of the title

@@ -372,10 +372,21 @@ impl OnlinePage {
     }
 
     fn current_origin(&self) -> Option<QueueOrigin> {
-        self.playlist.as_ref().map(|playlist| QueueOrigin::Playlist {
-            id: format!("online-{}", playlist.id),
-            name: playlist.name.clone(),
-        })
+        match &self.view {
+            OnlineView::Playlist { .. } => {
+                self.playlist
+                    .as_ref()
+                    .map(|playlist| QueueOrigin::Playlist {
+                        id: format!("online-{}", playlist.id),
+                        name: playlist.name.clone(),
+                    })
+            }
+            OnlineView::Liked => Some(QueueOrigin::Playlist {
+                id: "online-liked".to_owned(),
+                name: tr("Liked songs", "我喜欢的音乐").to_owned(),
+            }),
+            OnlineView::Discover | OnlineView::Saved => None,
+        }
     }
 
     fn menu_handler(&self, cx: &mut Context<Self>) -> MenuHandler {
@@ -493,7 +504,6 @@ fn online_track_menu(
 enum OnlineListKind {
     Discover,
     Saved,
-    Liked,
 }
 
 impl Render for OnlinePage {
@@ -509,9 +519,7 @@ impl Render for OnlinePage {
             OnlineView::Saved => self
                 .render_list(&p, OnlineListKind::Saved, cx)
                 .into_any_element(),
-            OnlineView::Liked => self
-                .render_list(&p, OnlineListKind::Liked, cx)
-                .into_any_element(),
+            OnlineView::Liked => self.render_liked_page(&p, cx).into_any_element(),
         }
     }
 }
@@ -521,14 +529,13 @@ impl OnlinePage {
         &self,
         p: &dtk_gpui::theme::Palette,
         kind: OnlineListKind,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> AnyElement {
         let services = self.services.clone();
         let account = self.account.clone();
         let title = match kind {
             OnlineListKind::Discover => tr("Discover", "发现音乐"),
             OnlineListKind::Saved => tr("Saved playlists", "收藏的歌单"),
-            OnlineListKind::Liked => tr("Liked songs", "我喜欢的音乐"),
         };
 
         let header = div()
@@ -555,7 +562,6 @@ impl OnlinePage {
                 let id = match kind {
                     OnlineListKind::Discover => "online-refresh",
                     OnlineListKind::Saved => "online-saved-refresh",
-                    OnlineListKind::Liked => "online-liked-refresh",
                 };
                 widgets::text_button(id, label, p, move |_, _, cx| {
                     services.request(PageEvent::OnlinePreferencesChanged, cx);
@@ -596,34 +602,10 @@ impl OnlinePage {
                 .into_any_element();
         }
 
-        let body: AnyElement = if matches!(kind, OnlineListKind::Liked) {
-            let empty = self.liked_tracks.is_empty();
-            let table = TrackTable::new(
-                &self.liked_tracks,
-                None,
-                self.play_handler(self.liked_tracks.clone()),
-                self.menu_handler(cx),
-            )
-            .render(p)
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme::separator(p));
-            if self.loading && empty {
-                widgets::empty_state(p, IconName::Heart, tr("Loading…", "正在加载…"))
-                    .into_any_element()
-            } else if empty {
-                widgets::empty_state(p, IconName::Heart, tr(
-                    "No liked songs on NetEase",
-                    "网易云音乐中还没有喜欢的歌曲",
-                ))
-                .into_any_element()
-            } else {
-                table.into_any_element()
-            }
-        } else {
+        let body: AnyElement = {
             let playlists = match kind {
                 OnlineListKind::Discover => &self.playlists,
-                _ => &self.saved,
+                OnlineListKind::Saved => &self.saved,
             };
             let charts = &self.charts;
             let cards = playlists
@@ -816,18 +798,21 @@ impl OnlinePage {
     ) -> AnyElement {
         let services = self.services.clone();
         let playback = self.services.playback.clone();
+        let back = {
+            let services = services.clone();
+            widgets::back_button("online-playlist-back", p, move |_, _, cx| {
+                services.go_back(cx)
+            })
+            .into_any_element()
+        };
         let Some(playlist) = self.playlist.clone() else {
-            return div()
-                .size_full()
-                .p(px(theme::PAGE_PAD))
-                .child(if let Some(error) = &self.error {
-                    widgets::empty_state(p, IconName::TriangleAlert, error.clone())
-                        .into_any_element()
-                } else {
-                    widgets::empty_state(p, IconName::Compass, tr("Loading…", "正在加载…"))
-                        .into_any_element()
-                })
-                .into_any_element();
+            let body = if let Some(error) = &self.error {
+                widgets::empty_state(p, IconName::TriangleAlert, error.clone()).into_any_element()
+            } else {
+                widgets::empty_state(p, IconName::Compass, tr("Loading…", "正在加载…"))
+                    .into_any_element()
+            };
+            return widgets::detail_page("online-playlist-scroll", back, vec![body]);
         };
         let artwork = playlist
             .cover_url
@@ -864,76 +849,28 @@ impl OnlinePage {
                 });
             };
 
-        let header = div()
-            .flex()
-            .items_end()
-            .gap(px(20.))
-            .child(cover::cover(artwork.as_ref(), 152., 10., p))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme::muted(p))
-                            .child(tr("NetEase playlist", "网易云歌单")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(28.))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .text_color(theme::title(p))
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(theme::text(p))
-                            .child(creator),
-                    )
-                    .when_some(description, |column, description| {
-                        column.child(
-                            div()
-                                .max_h(px(40.))
-                                .overflow_hidden()
-                                .text_size(px(12.))
-                                .text_color(theme::muted(p))
-                                .child(description),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme::muted(p))
-                            .child(summary),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .pt(px(4.))
-                            .child(
-                                dtk_gpui::widgets::PushButton::suggest(
-                                    "online-play",
-                                    tr("Play", "播放"),
-                                )
-                                .disabled(tracks.is_empty())
-                                .on_click(play_all),
-                            )
-                            .child(widgets::text_button(
-                                "online-shuffle",
-                                tr("Shuffle", "随机播放"),
-                                p,
-                                shuffle_all,
-                            )),
-                    ),
-            );
+        let header = widgets::detail_header(
+            p,
+            cover::cover(artwork.as_ref(), 168., 10., p).into_any_element(),
+            tr("NetEase playlist", "网易云歌单"),
+            title,
+            Some(creator),
+            description,
+            Some(summary.into()),
+            vec![
+                dtk_gpui::widgets::PushButton::suggest("online-play", tr("Play", "播放"))
+                    .disabled(tracks.is_empty())
+                    .on_click(play_all)
+                    .into_any_element(),
+                widgets::text_button(
+                    "online-shuffle",
+                    tr("Shuffle", "随机播放"),
+                    p,
+                    shuffle_all,
+                )
+                .into_any_element(),
+            ],
+        );
 
         let body: AnyElement = if self.loading && tracks.is_empty() {
             widgets::empty_state(p, IconName::Compass, tr("Loading…", "正在加载…"))
@@ -960,21 +897,142 @@ impl OnlinePage {
             .into_any_element()
         };
 
-        let _ = services;
-        div()
-            .id("online-playlist-scroll")
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .w_full()
-                    .p(px(theme::PAGE_PAD))
-                    .flex()
-                    .flex_col()
-                    .gap(px(22.))
-                    .child(header)
-                    .child(body),
-            )
+        widgets::detail_page(
+            "online-playlist-scroll",
+            back,
+            vec![header.into_any_element(), body],
+        )
+    }
+
+    fn render_liked_page(
+        &self,
+        p: &dtk_gpui::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let services = self.services.clone();
+        let playback = self.services.playback.clone();
+        let account = self.account.clone();
+        let title = tr("Liked songs", "我喜欢的音乐");
+        let summary = theme::format_summary(
+            self.liked_tracks.len(),
+            self.liked_tracks
+                .iter()
+                .filter_map(|track| track.duration_ms)
+                .sum(),
+        );
+        let origin = self.current_origin();
+        let play_tracks = self.liked_tracks.clone();
+        let play_all = {
+            let playback = playback.clone();
+            let origin = origin.clone();
+            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
+                playback.update(cx, |playback, cx| {
+                    playback.play_from(play_tracks.clone(), 0, false, origin.clone(), cx)
+                });
+            }
+        };
+        let shuffle_tracks = self.liked_tracks.clone();
+        let shuffle_all = {
+            let origin = origin.clone();
+            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
+                playback.update(cx, |playback, cx| {
+                    playback.play_from(shuffle_tracks.clone(), 0, true, origin.clone(), cx)
+                });
+            }
+        };
+        let back = {
+            let services = services.clone();
+            widgets::back_button("online-liked-back", p, move |_, _, cx| {
+                services.go_back(cx)
+            })
             .into_any_element()
+        };
+        let refresh = {
+            let services = services.clone();
+            widgets::text_button(
+                "online-liked-refresh",
+                tr("Refresh", "刷新"),
+                p,
+                move |_, _, cx| {
+                    services.request(PageEvent::OnlinePreferencesChanged, cx);
+                },
+            )
+        };
+        let header = widgets::detail_header(
+            p,
+            div()
+                .size(px(168.))
+                .flex_none()
+                .rounded(px(10.))
+                .bg(theme::accent(p))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(crate::ui::icons::icon(
+                    IconName::Heart,
+                    64.,
+                    theme::on_accent(p),
+                ))
+                .into_any_element(),
+            tr("NetEase Music", "网易云音乐"),
+            title,
+            account.map(|account| SharedString::from(account.nickname)),
+            Some(
+                tr(
+                    "Songs you liked on NetEase Cloud Music",
+                    "你在网易云音乐喜欢的歌曲",
+                )
+                .into(),
+            ),
+            Some(summary.into()),
+            vec![
+                dtk_gpui::widgets::PushButton::suggest(
+                    "online-liked-play",
+                    tr("Play", "播放"),
+                )
+                .disabled(self.liked_tracks.is_empty())
+                .on_click(play_all)
+                .into_any_element(),
+                widgets::text_button(
+                    "online-liked-shuffle",
+                    tr("Shuffle", "随机播放"),
+                    p,
+                    shuffle_all,
+                )
+                .into_any_element(),
+                refresh.into_any_element(),
+            ],
+        );
+
+        let body: AnyElement = if self.loading && self.liked_tracks.is_empty() {
+            widgets::empty_state(p, IconName::Heart, tr("Loading…", "正在加载…"))
+                .into_any_element()
+        } else if let Some(error) = &self.error {
+            widgets::empty_state(p, IconName::TriangleAlert, error.clone()).into_any_element()
+        } else if self.liked_tracks.is_empty() {
+            widgets::empty_state(p, IconName::Heart, tr(
+                "No liked songs on NetEase",
+                "网易云音乐中还没有喜欢的歌曲",
+            ))
+            .into_any_element()
+        } else {
+            TrackTable::new(
+                &self.liked_tracks,
+                None,
+                self.play_handler(self.liked_tracks.clone()),
+                self.menu_handler(cx),
+            )
+            .render(p)
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme::separator(p))
+            .into_any_element()
+        };
+
+        widgets::detail_page(
+            "online-liked-scroll",
+            back,
+            vec![header.into_any_element(), body],
+        )
     }
 }

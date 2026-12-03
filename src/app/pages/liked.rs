@@ -5,7 +5,7 @@ use std::rc::Rc;
 use dtk_gpui::theme::ActiveDtkTheme;
 use gpui_kit::{
     AnyElement, Context, EventEmitter, IntoElement, ParentElement, Render,
-    Styled, Task, Window, div, prelude::*, px,
+    Styled, Task, Window, div, px,
 };
 
 use crate::{
@@ -195,61 +195,46 @@ impl Render for LikedPage {
             }
         };
 
-        let header = div()
-            .flex()
-            .items_end()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .size(px(64.))
-                                    .rounded_full()
-                                    .bg(theme::accent(&p))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(crate::ui::icons::icon(
-                                        IconName::Heart,
-                                        28.,
-                                        theme::on_accent(&p),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.))
-                                    .child(widgets::page_title(&p, strings::like()))
-                                    .child(widgets::page_subtitle(&p, summary)),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        dtk_gpui::widgets::PushButton::suggest("liked-play", tr("Play", "播放"))
-                            .disabled(self.tracks.is_empty())
-                            .on_click(play_all),
-                    )
-                    .child(widgets::text_button(
-                        "liked-shuffle",
-                        tr("Shuffle", "随机播放"),
-                        &p,
-                        shuffle_all,
-                    )),
-            );
+        let back = widgets::back_button("liked-back", &p, move |_, _, cx| {
+            services.go_back(cx)
+        })
+        .into_any_element();
+
+        let header = widgets::detail_header(
+            &p,
+            div()
+                .size(px(168.))
+                .flex_none()
+                .rounded(px(10.))
+                .bg(theme::accent(&p))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(crate::ui::icons::icon(
+                    IconName::Heart,
+                    64.,
+                    theme::on_accent(&p),
+                ))
+                .into_any_element(),
+            strings::playlist(),
+            strings::like(),
+            None,
+            Some(strings::liked_description().into()),
+            Some(summary.into()),
+            vec![
+                dtk_gpui::widgets::PushButton::suggest("liked-play", tr("Play", "播放"))
+                    .disabled(self.tracks.is_empty())
+                    .on_click(play_all)
+                    .into_any_element(),
+                widgets::text_button(
+                    "liked-shuffle",
+                    tr("Shuffle", "随机播放"),
+                    &p,
+                    shuffle_all,
+                )
+                .into_any_element(),
+            ],
+        );
 
         let body: AnyElement = if self.loading && self.tracks.is_empty() {
             div()
@@ -273,21 +258,6 @@ impl Render for LikedPage {
                 .into_any_element()
         };
 
-        let _ = services;
-        div()
-            .id("liked-scroll")
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .w_full()
-                    .p(px(theme::PAGE_PAD))
-                    .flex()
-                    .flex_col()
-                    .gap(px(18.))
-                    .child(header)
-                    .child(body),
-            )
-            .into_any_element()
+        widgets::detail_page("liked-scroll", back, vec![header.into_any_element(), body])
     }
 }

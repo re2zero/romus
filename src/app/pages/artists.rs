@@ -506,6 +506,11 @@ impl ArtistsPage {
     ) -> AnyElement {
         let services = self.services.clone();
         let playback = self.services.playback.clone();
+        let back = {
+            let services = services.clone();
+            widgets::back_button("artist-back", p, move |_, _, cx| services.go_back(cx))
+                .into_any_element()
+        };
         let name: SharedString = artist
             .as_ref()
             .map(|artist| artist.name.clone())
@@ -571,54 +576,21 @@ impl ArtistsPage {
             })
             .collect::<Vec<_>>();
 
-        let header = div()
-            .flex()
-            .items_end()
-            .gap(px(20.))
-            .child(cover::cover(artwork.as_ref(), 132., 66., p))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme::muted(p))
-                            .child(strings::artist()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(30.))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .text_color(theme::title(p))
-                            .truncate()
-                            .child(name),
-                    )
-                    .when_some(meta, |column, meta| {
-                        column.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme::muted(p))
-                                .child(meta),
-                        )
-                    })
-                    .child(
-                        div()
-                            .pt(px(4.))
-                            .flex()
-                            .child(
-                                dtk_gpui::widgets::PushButton::suggest(
-                                    "artist-play",
-                                    tr("Play", "播放"),
-                                )
-                                .disabled(tracks.is_empty())
-                                .on_click(play_all),
-                            ),
-                    ),
-            );
+        let header = widgets::detail_header(
+            p,
+            cover::cover(artwork.as_ref(), 132., 66., p).into_any_element(),
+            strings::artist(),
+            name,
+            None,
+            None,
+            meta.map(SharedString::from),
+            vec![
+                dtk_gpui::widgets::PushButton::suggest("artist-play", tr("Play", "播放"))
+                    .disabled(tracks.is_empty())
+                    .on_click(play_all)
+                    .into_any_element(),
+            ],
+        );
 
         let albums_section = if albums.is_empty() {
             div().into_any_element()
@@ -671,21 +643,10 @@ impl ArtistsPage {
         };
 
         let _ = id;
-        div()
-            .id("artist-detail-scroll")
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .w_full()
-                    .p(px(theme::PAGE_PAD))
-                    .flex()
-                    .flex_col()
-                    .gap(px(22.))
-                    .child(header)
-                    .child(albums_section)
-                    .child(body),
-            )
-            .into_any_element()
+        widgets::detail_page(
+            "artist-detail-scroll",
+            back,
+            vec![header.into_any_element(), albums_section, body],
+        )
     }
 }

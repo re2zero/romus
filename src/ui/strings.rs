@@ -24,6 +24,10 @@ pub fn search_music() -> &'static str {
     tr("Search music", "搜索音乐")
 }
 
+pub fn back() -> &'static str {
+    tr("Back", "返回")
+}
+
 pub fn find_in_songs() -> &'static str {
     tr("Find in Songs", "在歌曲中查找")
 }
