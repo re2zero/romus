@@ -497,6 +497,26 @@ impl AlbumsPage {
             }
         };
 
+        let back = {
+            let services = self.services.clone();
+            let hover = theme::hover_background(p);
+            div()
+                .id("album-back")
+                .size(px(32.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |button| button.bg(hover))
+                .on_click(move |_, _, cx| services.go_back(cx))
+                .child(crate::ui::icons::icon(
+                    IconName::ArrowLeft,
+                    18.,
+                    theme::text(p),
+                ))
+        };
+
         let header = div()
             .flex()
             .items_end()
@@ -611,6 +631,7 @@ impl AlbumsPage {
                     .flex()
                     .flex_col()
                     .gap(px(22.))
+                    .child(back)
                     .child(header)
                     .child(body),
             )

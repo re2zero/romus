@@ -1,3 +1,14 @@
+romus (0.3.2) unstable; urgency=medium
+
+  * Move the search field from the sidebar into the center of the title
+    bar, so it stays reachable when the sidebar is collapsed.
+  * Add a back button to the album detail view that returns to the page
+    the album was opened from.
+  * Create playlists with an automatic "播放列表N" / "Playlist N" name when
+    the name field is left empty, incrementing N from existing names.
+
+ -- re2zero <yangwu@uniontech.com>  Thu, 03 Dec 2026 12:30:00 +0800
+
 romus (0.3.1) unstable; urgency=medium
 
   * Keep the main window and the mini player mutually exclusive: entering

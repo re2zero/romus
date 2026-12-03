@@ -1,6 +1,6 @@
 //! Main window layout: DTK title bar, sidebar, page area, player bar.
 
-use std::{rc::Rc, time::Duration};
+use std::{collections::HashSet, rc::Rc, time::Duration};
 
 use dtk_gpui::theme::{ActiveDtkTheme, DtkTheme, DtkThemeFontExt};
 use dtk_gpui::widgets::{
@@ -572,6 +572,35 @@ impl Shell {
         cx.notify();
     }
 
+    /// Name used when a new playlist is created with an empty name field:
+    /// "播放列表1", "播放列表2", … (or "Playlist 1", "Playlist 2", …).
+    fn default_playlist_name(&self, cx: &mut Context<Self>) -> String {
+        let base = strings::playlist();
+        let playlists = self.playlists.read(cx);
+        let mut used = HashSet::new();
+        let mut highest = 0u32;
+        for playlist in playlists.playlists() {
+            used.insert(playlist.name.clone());
+            if let Some(suffix) = playlist.name.strip_prefix(base)
+                && let Ok(number) = suffix.trim().parse::<u32>()
+            {
+                highest = highest.max(number);
+            }
+        }
+        let mut number = highest + 1;
+        loop {
+            let candidate = if crate::i18n::is_simplified_chinese() {
+                format!("{base}{number}")
+            } else {
+                format!("{base} {number}")
+            };
+            if !used.contains(&candidate) {
+                return candidate;
+            }
+            number += 1;
+        }
+    }
+
     fn open_rename_playlist(&mut self, id: String, cx: &mut Context<Self>) {
         self.name_dialog = Some(NameDialogKind::RenamePlaylist(id));
         self.name_dialog_fresh = true;
@@ -612,13 +641,19 @@ impl Shell {
             return;
         };
         let name = input.read(cx).value().trim().to_string();
-        if name.is_empty() {
-            self.name_dialog = Some(kind);
-            self.name_input = Some(input);
-            feedback::error(tr("The name cannot be empty", "名称不能为空"), cx);
-            cx.notify();
-            return;
-        }
+        let name = if name.is_empty() {
+            if matches!(kind, NameDialogKind::CreatePlaylist) {
+                self.default_playlist_name(cx)
+            } else {
+                self.name_dialog = Some(kind);
+                self.name_input = Some(input);
+                feedback::error(tr("The name cannot be empty", "名称不能为空"), cx);
+                cx.notify();
+                return;
+            }
+        } else {
+            name
+        };
         match kind {
             NameDialogKind::CreatePlaylist => {
                 let playlists = self.playlists.clone();
@@ -682,11 +717,20 @@ impl Shell {
         let size_mode = cx.dtk_theme().size_mode();
         let maximized = window_is_screen_filled(window, cx);
         let shell = cx.entity().downgrade();
+        // The search edit lives in the middle of the title bar so it stays
+        // reachable when the sidebar is collapsed.
+        let search_width = (window.bounds().size.width.as_f32() * 0.34).clamp(220., 420.) as f64;
+        let search = div()
+            .id("titlebar-search")
+            .w_full()
+            // Keep clicks and drags on the input from starting a window move.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(dtk_gpui::widgets::search_edit(&self.search, cx));
         Titlebar::new("romus-titlebar")
             .icon(crate::ui::icons::logo(
                 dtk_widgets::titlebar_icon_size_for(size_mode) as f32,
             ))
-            .title("Romus")
+            .center(search_width, search)
             .sidebar_toggle(true)
             .on_sidebar_toggle({
                 let shell = shell.clone();
@@ -943,12 +987,6 @@ impl Shell {
             .flex_col()
             .pt(px(10.))
             .bg(titlebar_sidebar_strip_color(&p).to_hsla())
-            .child(
-                div()
-                    .px(px(12.))
-                    .pb(px(8.))
-                    .child(dtk_gpui::widgets::search_edit(&self.search, cx)),
-            )
             .child(nav)
             .child(header)
             .child(
@@ -1742,9 +1780,13 @@ impl Shell {
                     .map(|playlist| playlist.name.clone())
                     .unwrap_or_default(),
             };
+            let placeholder: SharedString = match &kind {
+                NameDialogKind::CreatePlaylist => self.default_playlist_name(cx).into(),
+                NameDialogKind::RenamePlaylist(_) => tr("Playlist name", "播放列表名称").into(),
+            };
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder(tr("Playlist name", "播放列表名称"))
+                    .placeholder(placeholder)
                     .default_value(initial)
             });
             input.update(cx, |input, cx| {

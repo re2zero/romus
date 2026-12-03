@@ -61,6 +61,13 @@ impl Services {
         }
     }
 
+    pub fn go_back(&self, cx: &mut App) {
+        let nav = self.nav.borrow().clone();
+        if let Some(host) = nav.and_then(|nav| nav.upgrade()) {
+            host.update(cx, |host, cx| host.go_back(cx));
+        }
+    }
+
     pub fn request(&self, event: PageEvent, cx: &mut App) {
         let nav = self.nav.borrow().clone();
         if let Some(host) = nav.and_then(|nav| nav.upgrade()) {
