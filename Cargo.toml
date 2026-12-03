@@ -1,6 +1,6 @@
 [package]
 name = "gpui-apple-music-demo"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2024"
 license = "MIT"
 readme = "README.md"
@@ -28,6 +28,8 @@ flexi_logger = { version = "0.31", features = ["colors"] }
 
 libc = "0.2"
 log = "0.4"
+# Restore window positions once the window manager has placed a new window.
+x11rb = "0.13"
 symphonia = { version = "0.6.0", default-features = false, features = [
   "all-codecs",
   "all-meta",

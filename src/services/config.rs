@@ -18,6 +18,7 @@ pub struct ClientConfig {
     pub theme: ThemePreference,
     pub online: OnlineConfig,
     pub playback: PlaybackConfig,
+    pub window: WindowConfig,
     pub mini_player: MiniPlayerConfig,
     pub logging: LoggingConfig,
     pub fonts: FontsConfig,
@@ -86,6 +87,9 @@ pub struct MiniPlayerConfig {
     pub pinned: bool,
     /// Background opacity of the floating player, from 0.4 to 1.0.
     pub opacity: f32,
+    /// Last floating-player position in logical pixels.
+    pub x: Option<f32>,
+    pub y: Option<f32>,
 }
 
 impl Default for MiniPlayerConfig {
@@ -93,8 +97,21 @@ impl Default for MiniPlayerConfig {
         Self {
             pinned: true,
             opacity: 0.7,
+            x: None,
+            y: None,
         }
     }
+}
+
+/// Last main-window geometry, in logical pixels.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindowConfig {
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub maximized: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -300,6 +317,77 @@ impl LoadedClientConfig {
         crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
             .with_context(|| format!("failed to save client config {}", self.path.display()))
     }
+
+    /// Persists the main window geometry, creating the `[window]` table when
+    /// it does not exist yet.
+    pub fn save_window_bounds(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        maximized: bool,
+    ) -> Result<()> {
+        let contents = fs::read_to_string(&self.path)
+            .with_context(|| format!("failed to read client config {}", self.path.display()))?;
+        let mut document = contents
+            .parse::<toml_edit::DocumentMut>()
+            .with_context(|| format!("invalid client config {}", self.path.display()))?;
+        let table = document.as_table_mut();
+        let window = table
+            .entry("window")
+            .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+        let window = window.as_table_mut().with_context(|| {
+            format!(
+                "window must be a table in client config {}",
+                self.path.display()
+            )
+        })?;
+        window["x"] = toml_edit::value(f64::from(x));
+        window["y"] = toml_edit::value(f64::from(y));
+        window["width"] = toml_edit::value(f64::from(width));
+        window["height"] = toml_edit::value(f64::from(height));
+        window["maximized"] = toml_edit::value(maximized);
+        crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
+            .with_context(|| format!("failed to save client config {}", self.path.display()))?;
+        // Keep the in-memory config in step with the file so reopening a
+        // window in this session uses the geometry just stored.
+        self.config.window = WindowConfig {
+            x: Some(x),
+            y: Some(y),
+            width: Some(width),
+            height: Some(height),
+            maximized,
+        };
+        Ok(())
+    }
+
+    /// Persists the floating player position, creating the `[mini_player]`
+    /// table when it does not exist yet.
+    pub fn save_mini_player_position(&mut self, x: f32, y: f32) -> Result<()> {
+        let contents = fs::read_to_string(&self.path)
+            .with_context(|| format!("failed to read client config {}", self.path.display()))?;
+        let mut document = contents
+            .parse::<toml_edit::DocumentMut>()
+            .with_context(|| format!("invalid client config {}", self.path.display()))?;
+        let table = document.as_table_mut();
+        let mini_player = table
+            .entry("mini_player")
+            .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+        let mini_player = mini_player.as_table_mut().with_context(|| {
+            format!(
+                "mini_player must be a table in client config {}",
+                self.path.display()
+            )
+        })?;
+        mini_player["x"] = toml_edit::value(f64::from(x));
+        mini_player["y"] = toml_edit::value(f64::from(y));
+        crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
+            .with_context(|| format!("failed to save client config {}", self.path.display()))?;
+        self.config.mini_player.x = Some(x);
+        self.config.mini_player.y = Some(y);
+        Ok(())
+    }
 }
 
 impl gpui_kit::Global for LoadedClientConfig {}
@@ -320,6 +408,16 @@ impl ClientConfig {
         }
         if !(0.0..=1.0).contains(&self.mini_player.opacity) {
             bail!("mini_player.opacity must be between 0 and 1");
+        }
+        if let Some(width) = self.window.width
+            && (!width.is_finite() || width <= 0.0)
+        {
+            bail!("window.width must be greater than zero");
+        }
+        if let Some(height) = self.window.height
+            && (!height.is_finite() || height <= 0.0)
+        {
+            bail!("window.height must be greater than zero");
         }
         Ok(())
     }

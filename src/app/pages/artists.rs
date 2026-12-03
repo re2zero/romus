@@ -579,7 +579,6 @@ impl ArtistsPage {
         let header = widgets::detail_header(
             p,
             cover::cover(artwork.as_ref(), 132., 66., p).into_any_element(),
-            strings::artist(),
             name,
             None,
             None,
@@ -645,7 +644,9 @@ impl ArtistsPage {
         let _ = id;
         widgets::detail_page(
             "artist-detail-scroll",
+            p,
             back,
+            Some(strings::artist().into()),
             vec![header.into_any_element(), albums_section, body],
         )
     }

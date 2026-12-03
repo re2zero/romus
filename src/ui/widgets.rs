@@ -60,9 +60,12 @@ pub fn back_button(
 }
 
 /// Detail-page skeleton: a fixed back toolbar above a scrolling content column.
+/// The category label sits centered on the same row as the back button.
 pub fn detail_page(
     id: impl Into<ElementId>,
+    p: &Palette,
     back: AnyElement,
+    label: Option<SharedString>,
     content: Vec<AnyElement>,
 ) -> AnyElement {
     div()
@@ -71,11 +74,33 @@ pub fn detail_page(
         .flex_col()
         .child(
             div()
+                .relative()
                 .flex_none()
-                .px(px(theme::PAGE_PAD))
-                .pt(px(theme::PAGE_PAD))
-                .pb(px(10.))
-                .child(back),
+                .h(px(32.))
+                .mx(px(theme::PAGE_PAD))
+                .mt(px(theme::PAGE_PAD))
+                .mb(px(10.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when_some(label, |row, label| {
+                    row.child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(theme::muted(p))
+                            .child(label),
+                    )
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(0.))
+                        .bottom(px(0.))
+                        .flex()
+                        .items_center()
+                        .child(back),
+                ),
         )
         .child(
             div().id(id).flex_1().min_h_0().overflow_y_scroll().child(
@@ -97,26 +122,19 @@ pub fn detail_page(
 pub fn detail_header(
     p: &Palette,
     cover: AnyElement,
-    kind: impl Into<SharedString>,
     title: impl Into<SharedString>,
     subtitle: Option<SharedString>,
     description: Option<SharedString>,
     meta: Option<SharedString>,
     actions: Vec<AnyElement>,
 ) -> Div {
-    div().flex().items_end().gap(px(22.)).child(cover).child(
+    div().flex().items_start().gap(px(22.)).child(cover).child(
         div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(theme::muted(p))
-                    .child(kind.into()),
-            )
             .child(
                 div()
                     .truncate()

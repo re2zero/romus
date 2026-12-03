@@ -518,7 +518,6 @@ impl AlbumsPage {
         let header = widgets::detail_header(
             p,
             cover::cover(artwork.as_ref(), 168., 10., p).into_any_element(),
-            strings::album(),
             title,
             (!artist.is_empty()).then_some(artist),
             None,
@@ -557,7 +556,9 @@ impl AlbumsPage {
         let _ = id;
         widgets::detail_page(
             "album-detail-scroll",
+            p,
             back,
+            Some(strings::album().into()),
             vec![header.into_any_element(), body],
         )
     }

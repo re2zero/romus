@@ -3,6 +3,7 @@ pub mod audio;
 pub mod audio_metadata;
 pub mod domain;
 pub mod i18n;
+pub mod platform;
 pub mod resources;
 pub mod runtime;
 pub mod services;

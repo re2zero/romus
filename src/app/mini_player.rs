@@ -37,6 +37,8 @@ pub struct MiniPlayer {
     pinned: bool,
     pin_applied: bool,
     cover_hovered: bool,
+    pending_bounds: Bounds<Pixels>,
+    bounds_save_task: Option<Task<()>>,
 }
 
 impl Render for MiniPlayer {
@@ -316,6 +318,40 @@ impl Render for MiniPlayer {
 }
 
 impl MiniPlayer {
+    fn schedule_bounds_save(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if self.pending_bounds == bounds {
+            return;
+        }
+        self.pending_bounds = bounds;
+        // Dragging produces a stream of bounds; persist once it settles.
+        self.bounds_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.update(cx, |player, cx| {
+                player.bounds_save_task = None;
+                let bounds = player.pending_bounds;
+                player.persist_bounds(bounds, cx);
+            });
+        }));
+    }
+
+    fn persist_bounds(&self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if !cx.has_global::<LoadedClientConfig>() {
+            return;
+        }
+        let config = cx.global_mut::<LoadedClientConfig>();
+        if let Err(error) = config.save_mini_player_position(
+            bounds.origin.x.as_f32(),
+            bounds.origin.y.as_f32(),
+        ) {
+            log::warn!("unable to save the mini player position: {error:#}");
+        }
+    }
+
     fn toggle_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pinned = !self.pinned;
         set_always_on_top(window, self.pinned);
@@ -332,6 +368,7 @@ impl MiniPlayer {
     }
 
     fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.persist_bounds(window.window_bounds().get_bounds(), cx);
         let shell = self.shell.clone();
         let window_bounds = shell.read(cx).main_bounds();
         match super::open_main_window(shell.clone(), window_bounds, cx) {
@@ -553,7 +590,7 @@ pub fn open(
                     }));
                 })
                 .detach();
-                MiniPlayer {
+                let player = MiniPlayer {
                     shell: shell_for_player,
                     playback,
                     progress,
@@ -562,19 +599,35 @@ pub fn open(
                     pinned,
                     pin_applied: false,
                     cover_hovered: false,
-                }
+                    pending_bounds: window.window_bounds().get_bounds(),
+                    bounds_save_task: None,
+                };
+                cx.observe_window_bounds(window, |player, window, cx| {
+                    player.schedule_bounds_save(window.window_bounds().get_bounds(), cx);
+                })
+                .detach();
+                player
             })
         },
     )?;
+    if let Ok(scale_factor) = handle.update(cx, |_, window, _| window.scale_factor()) {
+        crate::platform::ensure_window_origin("Romus", window_bounds, scale_factor);
+    }
     Ok(handle.into())
 }
 
 fn mini_bounds(window: &Window, cx: &App) -> Bounds<Pixels> {
     let window_size = size(px(MINI_WIDTH), px(MINI_HEIGHT));
+    if let Some(config) = cx.try_global::<LoadedClientConfig>()
+        && let (Some(x), Some(y)) = (config.config.mini_player.x, config.config.mini_player.y)
+        && let Some(restored) = clamp_mini_bounds(bounds(point(px(x), px(y)), window_size), cx)
+    {
+        return restored;
+    }
     let Some(display) = window.display(cx).or_else(|| cx.primary_display()) else {
         return Bounds::centered(None, window_size, cx);
     };
-    let screen = display.bounds();
+    let screen = display.visible_bounds();
     bounds(
         point(
             screen.origin.x + (screen.size.width - window_size.width) / 2.,
@@ -582,4 +635,34 @@ fn mini_bounds(window: &Window, cx: &App) -> Bounds<Pixels> {
         ),
         window_size,
     )
+}
+
+/// Keeps a saved floating-player position on a connected display, or returns
+/// `None` when that display is gone so the default placement is used.
+fn clamp_mini_bounds(candidate: Bounds<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+    let size = candidate.size;
+    for display in cx.displays() {
+        let visible = display.visible_bounds();
+        let min_x = visible.origin.x.as_f32();
+        let min_y = visible.origin.y.as_f32();
+        let max_x = (visible.origin.x + visible.size.width - size.width).as_f32();
+        let max_y = (visible.origin.y + visible.size.height - size.height).as_f32();
+        let x = candidate.origin.x.as_f32();
+        let y = candidate.origin.y.as_f32();
+        let overlaps = x + size.width.as_f32() > min_x
+            && x < visible.origin.x.as_f32() + visible.size.width.as_f32()
+            && y + size.height.as_f32() > min_y
+            && y < visible.origin.y.as_f32() + visible.size.height.as_f32();
+        if !overlaps {
+            continue;
+        }
+        return Some(bounds(
+            point(
+                px(if max_x >= min_x { x.clamp(min_x, max_x) } else { min_x }),
+                px(if max_y >= min_y { y.clamp(min_y, max_y) } else { min_y }),
+            ),
+            size,
+        ));
+    }
+    None
 }

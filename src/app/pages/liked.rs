@@ -216,7 +216,6 @@ impl Render for LikedPage {
                     theme::on_accent(&p),
                 ))
                 .into_any_element(),
-            strings::playlist(),
             strings::like(),
             None,
             Some(strings::liked_description().into()),
@@ -258,6 +257,12 @@ impl Render for LikedPage {
                 .into_any_element()
         };
 
-        widgets::detail_page("liked-scroll", back, vec![header.into_any_element(), body])
+        widgets::detail_page(
+            "liked-scroll",
+            &p,
+            back,
+            Some(strings::playlist().into()),
+            vec![header.into_any_element(), body],
+        )
     }
 }

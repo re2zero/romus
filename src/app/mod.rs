@@ -8,13 +8,18 @@ pub mod system_theme;
 use dtk_gpui::theme::ColorType;
 use dtk_gpui::widgets::WindowFrame;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, ParentElement, Render,
-    SharedString, Styled, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowDecorations, WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Pixels,
+    Render, SharedString, Size, Styled, TitlebarOptions, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowDecorations, WindowOptions, point, px, size,
 };
 
-use crate::services::config::ThemePreference;
+use crate::services::config::{LoadedClientConfig, ThemePreference};
 use shell::Shell;
+
+const DEFAULT_WINDOW_WIDTH: f32 = 1280.;
+const DEFAULT_WINDOW_HEIGHT: f32 = 800.;
+const MIN_WINDOW_WIDTH: f32 = 900.;
+const MIN_WINDOW_HEIGHT: f32 = 600.;
 
 /// Color scheme selection, persisted in the client config.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +68,7 @@ pub struct MusicApp {
 impl MusicApp {
     pub fn new(window: &mut Window, theme_mode: ThemeMode, cx: &mut Context<Self>) -> Self {
         let shell = cx.new(|cx| Shell::new(window, theme_mode, cx));
+        shell.update(cx, |shell, cx| shell.attach_window(window, cx));
         Self { shell }
     }
 
@@ -94,6 +100,74 @@ pub fn main_window_options(window_bounds: WindowBounds) -> WindowOptions {
     }
 }
 
+/// Window bounds for a fresh start: the last saved geometry when it still
+/// lands on a connected display, otherwise centered on the primary display.
+pub fn restored_main_window_bounds(config: &LoadedClientConfig, cx: &App) -> WindowBounds {
+    let saved = &config.config.window;
+    let (Some(x), Some(y)) = (saved.x, saved.y) else {
+        return WindowBounds::Windowed(centered_bounds(default_window_size(), cx));
+    };
+    let window_size = size(
+        px(saved.width.unwrap_or(DEFAULT_WINDOW_WIDTH).max(MIN_WINDOW_WIDTH)),
+        px(saved
+            .height
+            .unwrap_or(DEFAULT_WINDOW_HEIGHT)
+            .max(MIN_WINDOW_HEIGHT)),
+    );
+    let candidate = Bounds {
+        origin: point(px(x), px(y)),
+        size: window_size,
+    };
+    let candidate = if on_some_display(candidate, cx) {
+        candidate
+    } else {
+        centered_bounds(window_size, cx)
+    };
+    if saved.maximized {
+        WindowBounds::Maximized(candidate)
+    } else {
+        WindowBounds::Windowed(candidate)
+    }
+}
+
+fn default_window_size() -> Size<Pixels> {
+    size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT))
+}
+
+fn centered_bounds(window_size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    let Some(display) = cx.primary_display() else {
+        return Bounds::centered(None, window_size, cx);
+    };
+    let visible = display.visible_bounds();
+    Bounds {
+        origin: point(
+            visible.origin.x + (visible.size.width - window_size.width) / 2.,
+            visible.origin.y + (visible.size.height - window_size.height) / 2.,
+        ),
+        size: window_size,
+    }
+}
+
+/// Whether a window's title bar area is still reachable on a connected display.
+fn on_some_display(bounds: Bounds<Pixels>, cx: &App) -> bool {
+    cx.displays().iter().any(|display| {
+        let visible = display.visible_bounds();
+        let left = bounds.origin.x.as_f32();
+        let top = bounds.origin.y.as_f32();
+        let right = left + bounds.size.width.as_f32();
+        let bottom = top + bounds.size.height.as_f32();
+        let visible_left = visible.origin.x.as_f32();
+        let visible_top = visible.origin.y.as_f32();
+        let visible_right = visible_left + visible.size.width.as_f32();
+        let visible_bottom = visible_top + visible.size.height.as_f32();
+        // Require a usable strip of the title bar to remain on screen.
+        right > visible_left + 80.
+            && left < visible_right - 80.
+            && bottom > visible_top + 40.
+            && top < visible_bottom - 40.
+    })
+}
+
 /// Opens a main window around an existing shell, reusing all page and playback
 /// state instead of constructing a new application.
 pub fn open_main_window(
@@ -103,8 +177,14 @@ pub fn open_main_window(
 ) -> anyhow::Result<AnyWindowHandle> {
     let handle = cx.open_window(main_window_options(window_bounds), move |window, cx| {
         window.set_window_title("Romus");
+        shell.update(cx, |shell, cx| shell.attach_window(window, cx));
         cx.new(|_| MusicApp::from_shell(shell))
     })?;
+    if let WindowBounds::Windowed(bounds) = window_bounds
+        && let Ok(scale_factor) = handle.update(cx, |_, window, _| window.scale_factor())
+    {
+        crate::platform::ensure_window_origin("Romus", bounds, scale_factor);
+    }
     Ok(handle.into())
 }
 

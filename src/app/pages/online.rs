@@ -812,7 +812,13 @@ impl OnlinePage {
                 widgets::empty_state(p, IconName::Compass, tr("Loading…", "正在加载…"))
                     .into_any_element()
             };
-            return widgets::detail_page("online-playlist-scroll", back, vec![body]);
+            return widgets::detail_page(
+                "online-playlist-scroll",
+                p,
+                back,
+                Some(tr("NetEase playlist", "网易云歌单").into()),
+                vec![body],
+            );
         };
         let artwork = playlist
             .cover_url
@@ -852,7 +858,6 @@ impl OnlinePage {
         let header = widgets::detail_header(
             p,
             cover::cover(artwork.as_ref(), 168., 10., p).into_any_element(),
-            tr("NetEase playlist", "网易云歌单"),
             title,
             Some(creator),
             description,
@@ -899,7 +904,9 @@ impl OnlinePage {
 
         widgets::detail_page(
             "online-playlist-scroll",
+            p,
             back,
+            Some(tr("NetEase playlist", "网易云歌单").into()),
             vec![header.into_any_element(), body],
         )
     }
@@ -974,7 +981,6 @@ impl OnlinePage {
                     theme::on_accent(p),
                 ))
                 .into_any_element(),
-            tr("NetEase Music", "网易云音乐"),
             title,
             account.map(|account| SharedString::from(account.nickname)),
             Some(
@@ -1031,7 +1037,9 @@ impl OnlinePage {
 
         widgets::detail_page(
             "online-liked-scroll",
+            p,
             back,
+            Some(tr("NetEase Music", "网易云音乐").into()),
             vec![header.into_any_element(), body],
         )
     }

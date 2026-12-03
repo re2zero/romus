@@ -1,3 +1,21 @@
+romus (0.3.4) unstable; urgency=medium
+
+  * Put the detail-page category label (专辑 / 播放列表 / 网易云歌单) in the
+    centre of the back-button row instead of the hero, top-align the cover
+    and title, and remove the empty band above the cover so album, artist
+    and playlist pages share one layout.
+  * Remember the main window position and size in a new [window] config
+    section and restore it on launch, falling back to the centre of the
+    primary display when no position was saved or it is off-screen.
+  * Remember the floating mini player position in [mini_player] and
+    restore it when reopening the player or restarting the app, clamped to
+    the connected displays; its default placement now uses the visible
+    screen area.
+  * Move a freshly mapped window to the requested origin, since X11 window
+    managers ignore the position given at creation time.
+
+ -- re2zero <yangwu@uniontech.com>  Thu, 03 Dec 2026 14:25:00 +0800
+
 romus (0.3.3) unstable; urgency=medium
 
   * Add a fixed "返回" toolbar to album, artist and every playlist detail

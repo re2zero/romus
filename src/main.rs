@@ -3,12 +3,12 @@ use flexi_logger::{
     detailed_format,
 };
 use gpui_apple_music_demo::{
-    app::{MusicApp, ThemeMode, main_window_options},
+    app::{MusicApp, ThemeMode, main_window_options, restored_main_window_bounds},
     resources::assets::AppAssets,
     services::config::LoadedClientConfig,
     services::session::SessionStore,
 };
-use gpui_kit::{App, AppContext, Bounds, WindowBounds, px, size};
+use gpui_kit::{App, AppContext, WindowBounds};
 use std::{fs, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -58,15 +58,25 @@ fn main() -> ExitCode {
             gpui_apple_music_demo::ui::feedback::init(cx);
             gpui_apple_music_demo::ui::menu::init(cx);
 
-            let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-            cx.open_window(
-                main_window_options(WindowBounds::Windowed(bounds)),
-                move |window, cx| {
-                    window.set_window_title("Romus");
-                    cx.new(|cx| MusicApp::new(window, theme_mode, cx))
-                },
-            )
-            .expect("failed to open Romus");
+            let bounds = restored_main_window_bounds(&loaded_config, cx);
+            let handle = cx
+                .open_window(
+                    main_window_options(bounds),
+                    move |window, cx| {
+                        window.set_window_title("Romus");
+                        cx.new(|cx| MusicApp::new(window, theme_mode, cx))
+                    },
+                )
+                .expect("failed to open Romus");
+            if let WindowBounds::Windowed(windowed) = bounds
+                && let Ok(scale_factor) = handle.update(cx, |_, window, _| window.scale_factor())
+            {
+                gpui_apple_music_demo::platform::ensure_window_origin(
+                    "Romus",
+                    windowed,
+                    scale_factor,
+                );
+            }
             cx.activate(true);
         });
     ExitCode::SUCCESS

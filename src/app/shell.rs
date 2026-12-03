@@ -12,9 +12,9 @@ use dtk_gpui::widgets::{
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, Stateful, Styled, Task, Window, WindowBounds, div,
-    prelude::*, px,
+    AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, IntoElement,
+    MouseButton, ParentElement, Pixels, Render, SharedString, Stateful, Styled, Task, Window,
+    WindowBounds, div, prelude::*, px,
 };
 
 use crate::{
@@ -68,6 +68,8 @@ pub struct Shell {
     seek_task: Option<Task<()>>,
     mini_window: Option<AnyWindowHandle>,
     main_bounds: WindowBounds,
+    windowed_bounds: Bounds<Pixels>,
+    bounds_save_task: Option<Task<()>>,
     about_open: bool,
     name_dialog: Option<NameDialogKind>,
     name_input: Option<Entity<InputState>>,
@@ -235,6 +237,8 @@ impl Shell {
             seek_task: None,
             mini_window: None,
             main_bounds: window.window_bounds(),
+            windowed_bounds: window.bounds(),
+            bounds_save_task: None,
             about_open: false,
             name_dialog: None,
             name_input: None,
@@ -258,6 +262,56 @@ impl Shell {
     /// Bounds to restore the main window with after the mini player closes.
     pub(crate) fn main_bounds(&self) -> WindowBounds {
         self.main_bounds
+    }
+
+    /// Watches the main window's geometry so moves and resizes can be
+    /// persisted and restored on the next launch.
+    pub(crate) fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.main_bounds = window.window_bounds();
+        self.windowed_bounds = window.bounds();
+        cx.observe_window_bounds(window, |shell, window, cx| {
+            let bounds = window.window_bounds();
+            if shell.main_bounds == bounds {
+                return;
+            }
+            shell.main_bounds = bounds;
+            if let WindowBounds::Windowed(bounds) = bounds {
+                shell.windowed_bounds = bounds;
+            }
+            shell.schedule_bounds_save(bounds, cx);
+        })
+        .detach();
+    }
+
+    fn schedule_bounds_save(&mut self, bounds: WindowBounds, cx: &mut Context<Self>) {
+        let maximized = matches!(bounds, WindowBounds::Maximized(_));
+        let windowed = self.windowed_bounds;
+        // Window moves arrive continuously while dragging; only write the
+        // config once the user settles on a position.
+        self.bounds_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.update(cx, |shell, cx| {
+                shell.bounds_save_task = None;
+                if !cx.has_global::<crate::services::config::LoadedClientConfig>() {
+                    return;
+                }
+                let config = cx.global_mut::<crate::services::config::LoadedClientConfig>();
+                if let Err(error) = config.save_window_bounds(
+                    windowed.origin.x.as_f32(),
+                    windowed.origin.y.as_f32(),
+                    windowed.size.width.as_f32(),
+                    windowed.size.height.as_f32(),
+                    maximized,
+                ) {
+                    log::warn!("unable to save the main window bounds: {error:#}");
+                }
+            });
+        }));
     }
 
     /// Forgets the mini player without reopening the main window.

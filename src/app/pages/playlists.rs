@@ -366,7 +366,13 @@ impl PlaylistsPage {
                     .child(tr("Loading playlist…", "正在加载播放列表…"))
                     .into_any_element()
             };
-            return widgets::detail_page("playlist-detail-scroll", back, vec![body]);
+            return widgets::detail_page(
+                "playlist-detail-scroll",
+                p,
+                back,
+                Some(strings::playlist().into()),
+                vec![body],
+            );
         };
 
         let playlist = &detail.playlist;
@@ -420,7 +426,6 @@ impl PlaylistsPage {
                     theme::muted(p),
                 ))
                 .into_any_element(),
-            strings::playlist(),
             name,
             None,
             description.map(SharedString::from),
@@ -477,7 +482,9 @@ impl PlaylistsPage {
 
         widgets::detail_page(
             "playlist-detail-scroll",
+            p,
             back,
+            Some(strings::playlist().into()),
             vec![header.into_any_element(), body],
         )
     }

@@ -20,6 +20,16 @@ quality = "exhigh"
 # 启动时恢复上次的播放队列与进度。
 resume_session = true
 
+[window]
+# Last main-window position and size in logical pixels. Omit the position to
+# open centered on the primary display.
+# 主窗口上次的位置与大小（逻辑像素）；省略位置时在主屏居中打开。
+# x = 140
+# y = 90
+# width = 1280
+# height = 800
+# maximized = false
+
 [mini_player]
 # Keep the floating player above other windows (X11).
 # 让浮动迷你播放器保持在其它窗口之上（X11）。
@@ -28,6 +38,11 @@ pinned = true
 # Background opacity of the floating player, from 0.4 to 1.0.
 # 浮动迷你播放器的背景透明度，范围 0.4 到 1.0。
 opacity = 0.7
+
+# Last floating-player position. Omit to open at the bottom center.
+# 浮动迷你播放器上次的位置；省略时在屏幕底部居中打开。
+# x = 1000
+# y = 700
 
 [logging]
 directory = "~/.local/state/romus/logs"
