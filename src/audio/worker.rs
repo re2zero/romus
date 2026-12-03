@@ -9,7 +9,7 @@ use std::{
         mpsc,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use symphonia::core::{
@@ -36,9 +36,18 @@ const AUDIO_PREROLL_TARGET: Duration = Duration::from_millis(200);
 const AUDIO_BUFFER_TARGET: Duration = Duration::from_millis(500);
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
+/// How long the worker waits for the output device to come back, e.g. while
+/// PulseAudio/PipeWire restarts after a crash or the default sink changes.
+const OUTPUT_REOPEN_ATTEMPTS: u32 = 20;
+const OUTPUT_REOPEN_BACKOFF: Duration = Duration::from_millis(250);
+/// A rebuilt stream that fails again before playing this much audio counts as
+/// a persistent failure rather than a transient one.
+const OUTPUT_RECOVERY_PROGRESS: Duration = Duration::from_secs(2);
+/// How long the worker keeps rebuilding the output before reporting an error.
+const OUTPUT_RECOVERY_WINDOW: Duration = Duration::from_secs(10);
+
 pub(super) enum AudioWorkerEvent {
     Ready(AudioInfo),
-    Paused,
     Ended,
     Error(Arc<MediaError>),
 }
@@ -258,6 +267,8 @@ fn playback_worker(
     let mut samples = Vec::new();
     let mut end_of_stream = false;
     let mut ended_emitted = false;
+    let mut last_failure_position = Duration::ZERO;
+    let mut recovery_deadline: Option<Instant> = None;
 
     loop {
         if desired.shutdown.load(Ordering::Acquire) {
@@ -295,18 +306,66 @@ fn playback_worker(
                 OutputStatus::Ok => {
                     update_timeline(current.position(), duration, seekable, shared_timeline);
                 }
-                OutputStatus::Interrupted => {
+                OutputStatus::Interrupted { reason } => {
                     let position = current.position();
+                    let channels = current.source_channels();
+                    let sample_rate = current.source_sample_rate();
                     desired.ready.store(false, Ordering::Release);
                     current.control().set_playing(false);
                     update_timeline(position, duration, seekable, shared_timeline);
-                    if desired.playing.swap(false, Ordering::AcqRel) {
-                        let _ = events.send_blocking(AudioWorkerEvent::Paused);
+                    log::warn!("audio output interrupted at {position:?}: {reason}");
+
+                    if position < last_failure_position
+                        || position
+                            >= last_failure_position.saturating_add(OUTPUT_RECOVERY_PROGRESS)
+                    {
+                        recovery_deadline = None;
                     }
-                    output = None;
+                    last_failure_position = position;
+                    let deadline = *recovery_deadline
+                        .get_or_insert_with(|| Instant::now() + OUTPUT_RECOVERY_WINDOW);
+                    if Instant::now() >= deadline {
+                        return Err(MediaError::new(
+                            MediaErrorKind::AudioOutput,
+                            format!("the audio output stream keeps failing: {reason}"),
+                            MediaRecovery::Retry,
+                        ));
+                    }
+
+                    // Stop the broken stream before reopening the device.
+                    drop(output.take());
                     *shared_output
                         .lock()
                         .unwrap_or_else(|error| error.into_inner()) = None;
+
+                    // The samples queued ahead of the playhead are lost with the
+                    // broken stream, so rewind the decoder to the last audible
+                    // position instead of skipping the buffered tail.
+                    if seekable
+                        && let Err(error) = seek(
+                            &mut *format,
+                            &mut *decoder,
+                            None,
+                            position,
+                            SeekMode::Accurate,
+                            track_id,
+                        )
+                    {
+                        log::warn!("unable to rewind audio after an output failure: {error}");
+                    }
+                    end_of_stream = false;
+                    ended_emitted = false;
+
+                    match reopen_output_at(
+                        position,
+                        channels,
+                        sample_rate,
+                        desired,
+                        shared_output,
+                    )? {
+                        Some(reopened) => output = Some(reopened),
+                        None => return Ok(()),
+                    }
                     continue;
                 }
             }
@@ -497,6 +556,74 @@ fn reopen_pcm_output(
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = Some(opened.control());
     Ok(opened)
+}
+
+/// Reopens the default output device at `position`, retrying while the audio
+/// service restarts. `Ok(None)` means the session was shut down meanwhile.
+fn reopen_output_at(
+    position: Duration,
+    channels: u16,
+    sample_rate: u32,
+    desired: &DesiredState,
+    shared_output: &Arc<Mutex<Option<PcmOutputControl>>>,
+) -> MediaResult<Option<PcmOutput>> {
+    let mut last_error = None;
+    for attempt in 0..OUTPUT_REOPEN_ATTEMPTS {
+        if desired.shutdown.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        if attempt > 0 {
+            thread::sleep(OUTPUT_REOPEN_BACKOFF);
+            if desired.shutdown.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+        }
+        log::debug!(
+            "audio output reopen attempt {}/{}",
+            attempt + 1,
+            OUTPUT_REOPEN_ATTEMPTS
+        );
+        let opened = PcmOutput::open(channels, sample_rate).and_then(|mut opened| {
+            opened.set_volume(f64::from_bits(desired.volume.load(Ordering::Acquire)));
+            opened.set_muted(desired.muted.load(Ordering::Acquire));
+            opened.reset(position);
+            opened.start()?;
+            Ok(opened)
+        });
+        match opened {
+            Ok(opened) => {
+                log::info!("audio output stream reopened at {position:?}");
+                opened.control().set_playing(
+                    desired.ready.load(Ordering::Acquire)
+                        && desired.playing.load(Ordering::Acquire),
+                );
+                *shared_output
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(opened.control());
+                return Ok(Some(opened));
+            }
+            Err(error) => {
+                log::warn!(
+                    "audio output reopen attempt {}/{} failed: {error}",
+                    attempt + 1,
+                    OUTPUT_REOPEN_ATTEMPTS
+                );
+                last_error = Some(error);
+            }
+        }
+    }
+    let error = last_error.unwrap_or_else(|| {
+        MediaError::new(
+            MediaErrorKind::AudioOutput,
+            "the audio output device did not come back",
+            MediaRecovery::Retry,
+        )
+    });
+    Err(MediaError::new(
+        MediaErrorKind::AudioOutput,
+        format!("the audio output device is unavailable: {error}"),
+        MediaRecovery::Retry,
+    ))
 }
 
 fn apply_desired_output(

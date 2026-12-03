@@ -178,7 +178,7 @@ impl PcmOutput {
             .take();
         match error {
             None => Ok(OutputStatus::Ok),
-            Some(OutputFailure::Interrupted) => Ok(OutputStatus::Interrupted),
+            Some(OutputFailure::Interrupted(reason)) => Ok(OutputStatus::Interrupted { reason }),
             Some(OutputFailure::Fatal(error)) => Err(audio_output_message(
                 format!("the audio output stream failed: {error}"),
                 MediaRecovery::Retry,
@@ -189,7 +189,9 @@ impl PcmOutput {
 
 pub(super) enum OutputStatus {
     Ok,
-    Interrupted,
+    /// The stream is unusable, but playback can continue from the current
+    /// position after a new stream is opened.
+    Interrupted { reason: String },
 }
 
 struct AudioQueue {
@@ -426,9 +428,9 @@ where
                         log::debug!("audio output backend notification: {message}");
                         return;
                     }
-                    Some(OutputFailure::Interrupted) => {
-                        log::warn!("audio output interrupted: {message}");
-                        OutputFailure::Interrupted
+                    Some(OutputFailure::Interrupted(reason)) => {
+                        log::warn!("audio output interrupted: {reason}");
+                        OutputFailure::Interrupted(reason)
                     }
                     Some(OutputFailure::Fatal(error)) => {
                         log::error!("romus audio output stream failed: {message}");
@@ -467,16 +469,30 @@ fn audio_output_error(
 }
 
 enum OutputFailure {
-    Interrupted,
+    /// The stream handle is dead but the output can be reopened.
+    Interrupted(String),
     Fatal(String),
 }
 
 fn classify_stream_error(error: Error) -> Option<OutputFailure> {
     match error.kind() {
+        // Handled inside the backend: underruns are recovered with `prepare()`,
+        // route changes are followed by the backend, and a refused real-time
+        // promotion only affects latency.
         ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied => None,
+        // The PCM handle is unusable. This covers ALSA I/O errors (EIO) from
+        // `snd_pcm_avail_delay`/`snd_pcm_writei` when the PulseAudio/PipeWire
+        // plugin loses its server, the device is suspended or unplugged, or the
+        // default sink changes. Reopening the default device recovers, and also
+        // follows a new default route.
         ErrorKind::DeviceNotAvailable
         | ErrorKind::HostUnavailable
-        | ErrorKind::StreamInvalidated => Some(OutputFailure::Interrupted),
+        | ErrorKind::DeviceBusy
+        | ErrorKind::StreamInvalidated
+        | ErrorKind::BackendError
+        | ErrorKind::ResourceExhausted => Some(OutputFailure::Interrupted(error.to_string())),
+        // Permission, configuration and unknown failures cannot be fixed by
+        // rebuilding the stream.
         _ => Some(OutputFailure::Fatal(error.to_string())),
     }
 }
@@ -523,11 +539,43 @@ mod tests {
         assert!(classify_stream_error(Error::new(ErrorKind::Xrun)).is_none());
         assert!(matches!(
             classify_stream_error(Error::new(ErrorKind::DeviceNotAvailable)),
-            Some(OutputFailure::Interrupted)
+            Some(OutputFailure::Interrupted(_))
         ));
         assert!(matches!(
             classify_stream_error(Error::new(ErrorKind::StreamInvalidated)),
-            Some(OutputFailure::Interrupted)
+            Some(OutputFailure::Interrupted(_))
+        ));
+    }
+
+    #[test]
+    fn alsa_io_errors_reopen_the_output_stream() {
+        let error = Error::with_message(
+            ErrorKind::BackendError,
+            "ALSA function 'snd_pcm_avail_delay' failed with error 'I/O error (5)'",
+        );
+        assert!(matches!(
+            classify_stream_error(error),
+            Some(OutputFailure::Interrupted(_))
+        ));
+        assert!(matches!(
+            classify_stream_error(Error::new(ErrorKind::HostUnavailable)),
+            Some(OutputFailure::Interrupted(_))
+        ));
+        assert!(matches!(
+            classify_stream_error(Error::new(ErrorKind::DeviceBusy)),
+            Some(OutputFailure::Interrupted(_))
+        ));
+    }
+
+    #[test]
+    fn permanent_backend_failures_stay_fatal() {
+        assert!(matches!(
+            classify_stream_error(Error::new(ErrorKind::PermissionDenied)),
+            Some(OutputFailure::Fatal(_))
+        ));
+        assert!(matches!(
+            classify_stream_error(Error::new(ErrorKind::UnsupportedConfig)),
+            Some(OutputFailure::Fatal(_))
         ));
     }
 }
