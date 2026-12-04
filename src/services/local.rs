@@ -952,7 +952,11 @@ fn resolve_track(record: LocalTrackRecord) -> ResolvedTrack {
         artist,
         album_artist,
         album,
-        genre: record.metadata.genre.clone(),
+        genre: record
+            .metadata
+            .genre
+            .clone()
+            .or_else(|| metadata.genre.clone()),
         composer: record.metadata.composer.clone(),
         track_number: record.metadata.track_number,
         disc_number: record.metadata.disc_number,

@@ -1,10 +1,11 @@
 //! Custom playlists: all playlists and one playlist's tracks.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use dtk_gpui::theme::ActiveDtkTheme;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, Context, EventEmitter, IntoElement, ParentElement, Render,
+    AnyElement, Context, Entity, EventEmitter, Image, IntoElement, ParentElement, Render,
     SharedString, Styled, Task, WeakEntity, Window, div, prelude::*, px,
 };
 
@@ -14,24 +15,32 @@ use crate::{
     i18n::tr,
     runtime::Tokio,
     services::{
-        api::{PlaylistDetailResponse, PlaylistItemSort},
+        api::{PlaylistDetailResponse, PlaylistItemSort, TrackResponse},
         local::LocalStore,
         playlists_api,
     },
     state::QueueOrigin,
     ui::{
         icons::IconName,
-        menu,
-        strings,
-        theme,
-        track_list::{MenuHandler, PlayHandler, TrackTable},
+        menu, strings, theme,
+        track_list::{
+            CoverLookup, MenuHandler, PlayHandler, TrackColumn, TrackColumns, TrackTable,
+            filter_tracks, playlist_stat_labels,
+        },
         widgets,
     },
 };
 
 pub struct PlaylistsPage {
     services: Services,
+    filter_input: Entity<InputState>,
+    filter: String,
+    columns: TrackColumns,
+    /// Mirrors `queue.shuffle` so the header mode selector stays in sync with
+    /// the transport controls without re-rendering on every timeline tick.
+    shuffle_mode: bool,
     detail: Option<PlaylistDetailResponse>,
+    cover: Option<Arc<Image>>,
     selected_id: Option<String>,
     loading: bool,
     error: Option<String>,
@@ -42,7 +51,26 @@ pub struct PlaylistsPage {
 impl EventEmitter<PageEvent> for PlaylistsPage {}
 
 impl PlaylistsPage {
-    pub fn new(cx: &mut Context<Self>, services: Services) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, services: Services) -> Self {
+        let filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Filter tracks…", "筛选曲目…")));
+        cx.subscribe(&filter_input, |page, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                page.filter = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        })
+        .detach();
+        let shuffle_mode = services.playback.read(cx).queue.shuffle;
+        let playback = services.playback.clone();
+        cx.observe(&playback, |page, playback, cx| {
+            let shuffle = playback.read(cx).queue.shuffle;
+            if page.shuffle_mode != shuffle {
+                page.shuffle_mode = shuffle;
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe(&services.playlists, |page, _, cx| {
             if page.selected_id.is_some() {
                 page.reload(cx);
@@ -51,9 +79,15 @@ impl PlaylistsPage {
             }
         })
         .detach();
+        cx.observe(&services.artwork, |_, _, cx| cx.notify()).detach();
         Self {
             services,
+            filter_input,
+            filter: String::new(),
+            columns: TrackColumns::default(),
+            shuffle_mode,
             detail: None,
+            cover: None,
             selected_id: None,
             loading: false,
             error: None,
@@ -65,6 +99,7 @@ impl PlaylistsPage {
     pub fn show_all(&mut self, cx: &mut Context<Self>) {
         if self.selected_id.take().is_some() {
             self.detail = None;
+            self.cover = None;
             self.task = None;
             cx.notify();
         }
@@ -76,6 +111,7 @@ impl PlaylistsPage {
         }
         self.selected_id = Some(id.clone());
         self.detail = None;
+        self.cover = None;
         self.loading = true;
         self.error = None;
         self.reload(cx);
@@ -93,6 +129,7 @@ impl PlaylistsPage {
         self.generation = self.generation.wrapping_add(1);
         self.selected_id = None;
         self.detail = None;
+        self.cover = None;
         self.loading = false;
         self.error = None;
         self.task = None;
@@ -113,7 +150,12 @@ impl PlaylistsPage {
         self.loading = self.detail.is_none();
         cx.notify();
         let request = Tokio::spawn(cx, async move {
-            api.get(&id, PlaylistItemSort::Custom).await
+            let detail = api.get(&id, PlaylistItemSort::Custom).await?;
+            let cover = match detail.playlist.cover_url.as_deref() {
+                Some(url) => api.cover(url).await.ok(),
+                None => None,
+            };
+            Ok::<_, crate::services::api::ApiError>((detail, cover))
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = request.await;
@@ -126,9 +168,23 @@ impl PlaylistsPage {
                 }
                 page.loading = false;
                 match result {
-                    Ok(Ok(detail)) => {
+                    Ok(Ok((detail, cover))) => {
+                        let tracks = detail
+                            .items
+                            .iter()
+                            .map(|item| item.track.clone())
+                            .collect::<Vec<_>>();
+                        if let Some((content_type, bytes)) = cover
+                            && let Some(image) =
+                                crate::ui::cover::from_bytes(bytes, &content_type, &detail.playlist.id)
+                        {
+                            page.cover = Some(image);
+                        }
                         page.detail = Some(detail);
                         page.error = None;
+                        page.services
+                            .artwork
+                            .update(cx, |cache, cx| cache.prefetch(&tracks, cx));
                     }
                     Ok(Err(api_error)) => page.error = Some(api_error.user_message()),
                     Err(join_error) => page.error = Some(join_error.to_string()),
@@ -138,7 +194,29 @@ impl PlaylistsPage {
         }));
     }
 
-    fn play_handler(&self, tracks: Vec<crate::services::api::TrackResponse>) -> PlayHandler {
+    /// The currently visible rows, filtered by the toolbar search.
+    fn visible_tracks(&self) -> Vec<TrackResponse> {
+        let Some(detail) = self.detail.as_ref() else {
+            return Vec::new();
+        };
+        let tracks = detail
+            .items
+            .iter()
+            .map(|item| item.track.clone())
+            .collect::<Vec<_>>();
+        filter_tracks(&tracks, &self.filter)
+    }
+
+    fn toggle_column(&mut self, column: TrackColumn, cx: &mut Context<Self>) {
+        self.columns.toggle(column);
+        cx.notify();
+    }
+
+    fn filter_edit(&self, cx: &mut Context<Self>) -> AnyElement {
+        crate::ui::play_controls::filter_edit(&self.filter_input, cx)
+    }
+
+    fn play_handler(&self, tracks: Vec<TrackResponse>) -> PlayHandler {
         let playback = self.services.playback.clone();
         let origin = self.selected_origin();
         Rc::new(move |track, _, cx| {
@@ -366,28 +444,33 @@ impl PlaylistsPage {
                     .child(tr("Loading playlist…", "正在加载播放列表…"))
                     .into_any_element()
             };
-            return widgets::detail_page(
+            return widgets::detail_page_with_trailing(
                 "playlist-detail-scroll",
                 p,
                 back,
                 Some(strings::playlist().into()),
+                Some(self.filter_edit(cx)),
                 vec![body],
             );
         };
 
         let playlist = &detail.playlist;
-        let tracks = detail
+        let all_tracks = detail
             .items
             .iter()
             .map(|item| item.track.clone())
             .collect::<Vec<_>>();
+        let tracks = self.visible_tracks();
         let name: SharedString = playlist.name.clone().into();
         let description = playlist.description.clone();
-        let duration = tracks
-            .iter()
-            .filter_map(|track| track.duration_ms)
-            .sum::<i64>();
-        let summary = theme::format_summary(tracks.len(), duration);
+        let stats = playlist_stat_labels(&all_tracks);
+        let meta = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .children(stats.into_iter().map(|label| widgets::stat_pill(label, p)))
+            .into_any_element();
         let play_tracks = tracks.clone();
         let playback = self.services.playback.clone();
         let origin = self.selected_origin();
@@ -400,51 +483,56 @@ impl PlaylistsPage {
                 });
             }
         };
-        let shuffle_tracks = tracks.clone();
-        let shuffle_all = {
-            let playback = playback.clone();
-            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
-                playback.update(cx, |playback, cx| {
-                    playback.play_from(shuffle_tracks.clone(), 0, true, origin.clone(), cx)
-                });
-            }
+
+        let mode_button =
+            crate::ui::play_controls::play_mode_button(
+                "playlist-play-mode",
+                &playback,
+                self.shuffle_mode,
+                p,
+            )
+            .into_any_element();
+
+        let columns_button = {
+            let page = cx.entity().downgrade();
+            crate::ui::play_controls::columns_button(
+                "playlist-columns",
+                self.columns,
+                p,
+                move |column, cx| {
+                    if let Some(page) = page.upgrade() {
+                        page.update(cx, |page, cx| page.toggle_column(column, cx));
+                    }
+                },
+            )
+            .into_any_element()
         };
 
-        let header = widgets::detail_header(
+        let cover_lookup: CoverLookup = {
+            let covers = self.services.artwork.read(cx).covers_for(&tracks);
+            Rc::new(move |track| covers.get(&track.id).cloned())
+        };
+        let hero_artwork = self.cover.clone().or_else(|| {
+            all_tracks
+                .first()
+                .and_then(|track| self.services.artwork.read(cx).image(track))
+        });
+
+        let header = widgets::detail_header_with_meta(
             p,
-            div()
-                .size(px(168.))
-                .flex_none()
-                .rounded(px(10.))
-                .bg(theme::overlay(p, 0.08))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(crate::ui::icons::icon(
-                    IconName::ListMusic,
-                    64.,
-                    theme::muted(p),
-                ))
-                .into_any_element(),
+            hero_artwork,
+            crate::ui::cover::cover(self.cover.as_ref(), 168., 10., p),
             name,
             None,
             description.map(SharedString::from),
-            Some(summary.into()),
+            Some(meta),
             vec![
-                dtk_gpui::widgets::PushButton::suggest(
-                    "playlist-play",
-                    tr("Play", "播放"),
-                )
-                .disabled(tracks.is_empty())
-                .on_click(play_all)
-                .into_any_element(),
-                widgets::text_button(
-                    "playlist-shuffle",
-                    tr("Shuffle", "随机播放"),
-                    p,
-                    shuffle_all,
-                )
-                .into_any_element(),
+                dtk_gpui::widgets::PushButton::suggest("playlist-play", tr("Play", "播放"))
+                    .disabled(tracks.is_empty())
+                    .on_click(play_all)
+                    .into_any_element(),
+                mode_button.into_any_element(),
+                columns_button.into_any_element(),
             ],
         );
 
@@ -454,6 +542,8 @@ impl PlaylistsPage {
             self.play_handler(tracks.clone()),
             self.menu_handler(cx),
         )
+        .columns(self.columns)
+        .cover_lookup(cover_lookup)
         .render(p)
         .rounded(px(8.))
         .border_1()
@@ -470,21 +560,28 @@ impl PlaylistsPage {
         } else if let Some(error) = &self.error {
             widgets::empty_state(p, IconName::TriangleAlert, error.clone()).into_any_element()
         } else if tracks.is_empty() {
-            widgets::empty_state(
-                p,
-                IconName::ListMusic,
-                tr("This playlist is empty", "这个播放列表还是空的"),
-            )
-            .into_any_element()
+            let (icon, label) = if all_tracks.is_empty() {
+                (
+                    IconName::ListMusic,
+                    tr("This playlist is empty", "这个播放列表还是空的"),
+                )
+            } else {
+                (
+                    IconName::Search,
+                    tr("No matching tracks", "没有匹配的曲目"),
+                )
+            };
+            widgets::empty_state(p, icon, label).into_any_element()
         } else {
             table.into_any_element()
         };
 
-        widgets::detail_page(
+        widgets::detail_page_with_trailing(
             "playlist-detail-scroll",
             p,
             back,
             Some(strings::playlist().into()),
+            Some(self.filter_edit(cx)),
             vec![header.into_any_element(), body],
         )
     }

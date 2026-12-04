@@ -3,8 +3,9 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use dtk_gpui::theme::ActiveDtkTheme;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, Context, EventEmitter, Image, IntoElement, ParentElement,
+    AnyElement, Context, Entity, EventEmitter, Image, IntoElement, ParentElement,
     Point, Pixels, Render, SharedString, Styled, Task, WeakEntity, Window, div, prelude::*, px,
 };
 
@@ -24,7 +25,10 @@ use crate::{
         icons::IconName,
         menu,
         theme,
-        track_list::{MenuHandler, PlayHandler, TrackTable},
+        track_list::{
+            CoverLookup, MenuHandler, PlayHandler, TrackColumn, TrackColumns, TrackTable,
+            filter_tracks, playlist_stat_labels,
+        },
         widgets,
     },
 };
@@ -39,6 +43,9 @@ enum OnlineView {
 
 pub struct OnlinePage {
     services: Services,
+    filter_input: Entity<InputState>,
+    filter: String,
+    columns: TrackColumns,
     view: OnlineView,
     account: Option<OnlineAccount>,
     playlists: Vec<OnlinePlaylist>,
@@ -58,15 +65,28 @@ pub struct OnlinePage {
 impl EventEmitter<PageEvent> for OnlinePage {}
 
 impl OnlinePage {
-    pub fn new(cx: &mut Context<Self>, services: Services) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, services: Services) -> Self {
+        let filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Filter tracks…", "筛选曲目…")));
+        cx.subscribe(&filter_input, |page, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                page.filter = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe(&services.playback, |page, _, cx| {
             // Keep like icons in sync with the account state changed elsewhere.
             page.account = online::shared().current_account();
             cx.notify();
         })
         .detach();
+        cx.observe(&services.artwork, |_, _, cx| cx.notify()).detach();
         Self {
             services,
+            filter_input,
+            filter: String::new(),
+            columns: TrackColumns::default(),
             view: OnlineView::Discover,
             account: online::shared().current_account(),
             playlists: Vec::new(),
@@ -263,6 +283,10 @@ impl OnlinePage {
                             .collect();
                         page.playlist = Some(playlist);
                         page.error = None;
+                        let tracks = page.playlist_tracks.clone();
+                        page.services
+                            .artwork
+                            .update(cx, |cache, cx| cache.prefetch(&tracks, cx));
                     }
                     Ok(Err(error)) => page.error = Some(friendly_error(&error)),
                     Err(error) => page.error = Some(error.to_string()),
@@ -348,6 +372,10 @@ impl OnlinePage {
                             .map(|song| track_for_song(song, true, service.is_liked(song.id)))
                             .collect();
                         page.error = None;
+                        let tracks = page.liked_tracks.clone();
+                        page.services
+                            .artwork
+                            .update(cx, |cache, cx| cache.prefetch(&tracks, cx));
                     }
                     Ok(Err(error)) => page.error = Some(friendly_error(&error)),
                     Err(error) => page.error = Some(error.to_string()),
@@ -355,6 +383,20 @@ impl OnlinePage {
                 cx.notify();
             });
         }));
+    }
+
+    /// The currently visible playlist rows, filtered by the toolbar search.
+    fn visible_playlist_tracks(&self) -> Vec<crate::services::api::TrackResponse> {
+        filter_tracks(&self.playlist_tracks, &self.filter)
+    }
+
+    fn toggle_column(&mut self, column: TrackColumn, cx: &mut Context<Self>) {
+        self.columns.toggle(column);
+        cx.notify();
+    }
+
+    fn filter_edit(&self, cx: &mut Context<Self>) -> AnyElement {
+        crate::ui::play_controls::filter_edit(&self.filter_input, cx)
     }
 
     fn play_handler(&self, tracks: Vec<crate::services::api::TrackResponse>) -> PlayHandler {
@@ -812,11 +854,12 @@ impl OnlinePage {
                 widgets::empty_state(p, IconName::Compass, tr("Loading…", "正在加载…"))
                     .into_any_element()
             };
-            return widgets::detail_page(
+            return widgets::detail_page_with_trailing(
                 "online-playlist-scroll",
                 p,
                 back,
                 Some(tr("NetEase playlist", "网易云歌单").into()),
+                Some(self.filter_edit(cx)),
                 vec![body],
             );
         };
@@ -828,14 +871,16 @@ impl OnlinePage {
         let title: SharedString = playlist.name.clone().into();
         let creator: SharedString = playlist.creator_name().to_owned().into();
         let description: Option<SharedString> = playlist.description.clone().map(Into::into);
-        let summary = theme::format_summary(
-            self.playlist_tracks.len(),
-            self.playlist_tracks
-                .iter()
-                .filter_map(|track| track.duration_ms)
-                .sum(),
-        );
-        let tracks = self.playlist_tracks.clone();
+        let all_tracks = self.playlist_tracks.clone();
+        let tracks = self.visible_playlist_tracks();
+        let stats = playlist_stat_labels(&all_tracks);
+        let meta = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .children(stats.into_iter().map(|label| widgets::stat_pill(label, p)))
+            .into_any_element();
         let play_tracks = tracks.clone();
         let origin = self.current_origin();
         let play_playback = playback.clone();
@@ -847,47 +892,68 @@ impl OnlinePage {
                 });
             }
         };
-        let shuffle_tracks = tracks.clone();
-        let shuffle_all =
-            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
-                playback.update(cx, |playback, cx| {
-                    playback.play_from(shuffle_tracks.clone(), 0, true, origin.clone(), cx)
-                });
-            };
 
-        let header = widgets::detail_header(
+        let shuffle_mode = self.services.playback.read(cx).queue.shuffle;
+        let mode_button = crate::ui::play_controls::play_mode_button(
+            "online-play-mode",
+            &playback,
+            shuffle_mode,
             p,
+        )
+        .into_any_element();
+
+        let columns_button = {
+            let page = cx.entity().downgrade();
+            crate::ui::play_controls::columns_button(
+                "online-playlist-columns",
+                self.columns,
+                p,
+                move |column, cx| {
+                    if let Some(page) = page.upgrade() {
+                        page.update(cx, |page, cx| page.toggle_column(column, cx));
+                    }
+                },
+            )
+            .into_any_element()
+        };
+        let cover_lookup: CoverLookup = {
+            let covers = self.services.artwork.read(cx).covers_for(&tracks);
+            Rc::new(move |track| covers.get(&track.id).cloned())
+        };
+
+        let header = widgets::detail_header_with_meta(
+            p,
+            artwork.clone(),
             cover::cover(artwork.as_ref(), 168., 10., p).into_any_element(),
             title,
             Some(creator),
             description,
-            Some(summary.into()),
+            Some(meta),
             vec![
                 dtk_gpui::widgets::PushButton::suggest("online-play", tr("Play", "播放"))
                     .disabled(tracks.is_empty())
                     .on_click(play_all)
                     .into_any_element(),
-                widgets::text_button(
-                    "online-shuffle",
-                    tr("Shuffle", "随机播放"),
-                    p,
-                    shuffle_all,
-                )
-                .into_any_element(),
+                mode_button.into_any_element(),
+                columns_button.into_any_element(),
             ],
         );
 
-        let body: AnyElement = if self.loading && tracks.is_empty() {
+        let body: AnyElement = if self.loading && all_tracks.is_empty() {
             widgets::empty_state(p, IconName::Compass, tr("Loading…", "正在加载…"))
                 .into_any_element()
         } else if let Some(error) = &self.error {
             widgets::empty_state(p, IconName::TriangleAlert, error.clone()).into_any_element()
         } else if tracks.is_empty() {
-            widgets::empty_state(p, IconName::Music, tr(
-                "This playlist has no tracks",
-                "这个歌单没有歌曲",
-            ))
-            .into_any_element()
+            let (icon, label) = if all_tracks.is_empty() {
+                (
+                    IconName::Music,
+                    tr("This playlist has no tracks", "这个歌单没有歌曲"),
+                )
+            } else {
+                (IconName::Search, tr("No matching tracks", "没有匹配的曲目"))
+            };
+            widgets::empty_state(p, icon, label).into_any_element()
         } else {
             TrackTable::new(
                 &tracks,
@@ -895,6 +961,8 @@ impl OnlinePage {
                 self.play_handler(tracks.clone()),
                 self.menu_handler(cx),
             )
+            .columns(self.columns)
+            .cover_lookup(cover_lookup)
             .render(p)
             .rounded(px(8.))
             .border_1()
@@ -902,11 +970,12 @@ impl OnlinePage {
             .into_any_element()
         };
 
-        widgets::detail_page(
+        widgets::detail_page_with_trailing(
             "online-playlist-scroll",
             p,
             back,
             Some(tr("NetEase playlist", "网易云歌单").into()),
+            Some(self.filter_edit(cx)),
             vec![header.into_any_element(), body],
         )
     }
@@ -965,8 +1034,30 @@ impl OnlinePage {
                 },
             )
         };
-        let header = widgets::detail_header(
+        let columns_button = {
+            let page = cx.entity().downgrade();
+            crate::ui::play_controls::columns_button(
+                "online-liked-columns",
+                self.columns,
+                p,
+                move |column, cx| {
+                    if let Some(page) = page.upgrade() {
+                        page.update(cx, |page, cx| page.toggle_column(column, cx));
+                    }
+                },
+            )
+        };
+        let cover_lookup: CoverLookup = {
+            let covers = self.services.artwork.read(cx).covers_for(&self.liked_tracks);
+            Rc::new(move |track| covers.get(&track.id).cloned())
+        };
+        let hero_artwork = self
+            .liked_tracks
+            .first()
+            .and_then(|track| self.services.artwork.read(cx).image(track));
+        let header = widgets::detail_header_with_meta(
             p,
+            hero_artwork,
             div()
                 .size(px(168.))
                 .flex_none()
@@ -990,7 +1081,13 @@ impl OnlinePage {
                 )
                 .into(),
             ),
-            Some(summary.into()),
+            Some(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::muted(p))
+                    .child(summary)
+                    .into_any_element(),
+            ),
             vec![
                 dtk_gpui::widgets::PushButton::suggest(
                     "online-liked-play",
@@ -1007,6 +1104,7 @@ impl OnlinePage {
                 )
                 .into_any_element(),
                 refresh.into_any_element(),
+                columns_button.into_any_element(),
             ],
         );
 
@@ -1028,6 +1126,8 @@ impl OnlinePage {
                 self.play_handler(self.liked_tracks.clone()),
                 self.menu_handler(cx),
             )
+            .columns(self.columns)
+            .cover_lookup(cover_lookup)
             .render(p)
             .rounded(px(8.))
             .border_1()

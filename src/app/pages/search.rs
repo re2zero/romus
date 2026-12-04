@@ -23,7 +23,7 @@ use crate::{
         cover,
         icons::IconName,
         strings, theme,
-        track_list::{MenuHandler, PlayHandler, TrackTable},
+        track_list::{MenuHandler, PlayHandler, TrackColumns, TrackTable},
         widgets,
     },
 };
@@ -461,6 +461,7 @@ impl Render for SearchPage {
                     ),
                     self.menu_handler(),
                 )
+                .columns(TrackColumns::compact())
                 .render(&p)
                 .rounded(px(8.))
                 .border_1()
@@ -488,6 +489,7 @@ impl Render for SearchPage {
                     ),
                     self.menu_handler(),
                 )
+                .columns(TrackColumns::compact())
                 .id_prefix("search-online")
                 .render(&p)
                 .rounded(px(8.))

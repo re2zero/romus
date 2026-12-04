@@ -21,7 +21,7 @@ use crate::{
     },
     ui::{
         icons::IconName, strings, theme,
-        track_list::{MenuHandler, PlayHandler, TrackTable},
+        track_list::{MenuHandler, PlayHandler, TrackColumns, TrackTable},
         widgets,
     },
 };
@@ -261,6 +261,7 @@ impl Render for SongsPage {
                 self.play_handler(),
                 self.menu_handler(),
             )
+            .columns(TrackColumns::compact())
             .render(&p)
             .rounded(px(8.))
             .border_1()

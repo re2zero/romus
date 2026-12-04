@@ -1,3 +1,4 @@
+pub mod artwork;
 pub mod imports;
 pub mod navigation;
 pub mod playback;
@@ -5,6 +6,7 @@ mod playback_memory;
 pub mod playlists;
 pub mod queue;
 
+pub use artwork::ArtworkCache;
 pub use imports::{ImportEvent, ImportManager};
 pub use navigation::NavigationState;
 pub use playback::{PlaybackController, PlaybackEvent};

@@ -56,7 +56,7 @@ pub(super) fn read_id3v2_metadata(
                     file.seek(SeekFrom::Current(size as i64))?;
                 }
             }
-            b"TIT2" | b"TPE1" | b"TALB" | b"TDRC" | b"TYER" | b"USLT" | b"TXXX" => {
+            b"TIT2" | b"TPE1" | b"TALB" | b"TCON" | b"TDRC" | b"TYER" | b"USLT" | b"TXXX" => {
                 let mut data = vec![0_u8; size];
                 if file.read_exact(&mut data).is_err() {
                     break;
@@ -78,6 +78,7 @@ fn read_text_frame(metadata: &mut AudioMetadata, frame_id: &[u8], data: &[u8]) {
         b"TIT2" => metadata.title = decode_text_frame(data),
         b"TPE1" => metadata.artist = decode_text_frame(data),
         b"TALB" => metadata.album = decode_text_frame(data),
+        b"TCON" => metadata.genre = decode_text_frame(data),
         b"TDRC" | b"TYER" => {
             metadata.year = decode_text_frame(data).map(|value| year_part(&value));
         }

@@ -1,10 +1,10 @@
 //! Reusable DTK-styled track table.
 
-use std::rc::Rc;
+use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use dtk_gpui::theme::Palette;
 use gpui_kit::{
-    App, ClickEvent, Div, IntoElement, MouseButton, Pixels, Point, SharedString, Window, div,
+    App, ClickEvent, Div, Image, IntoElement, MouseButton, Pixels, Point, SharedString, Window, div,
     prelude::*, px,
 };
 
@@ -19,14 +19,212 @@ use super::icons;
 pub type PlayHandler = Rc<dyn Fn(TrackResponse, &mut Window, &mut App) + 'static>;
 pub type MenuHandler = Rc<dyn Fn(TrackResponse, Point<Pixels>, &mut Window, &mut App) + 'static>;
 
+/// A column the track table can show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackColumn {
+    Index,
+    Cover,
+    Title,
+    Artist,
+    Album,
+    Genre,
+    Year,
+    Duration,
+}
+
+impl TrackColumn {
+    pub const ALL: [Self; 8] = [
+        Self::Index,
+        Self::Cover,
+        Self::Title,
+        Self::Artist,
+        Self::Album,
+        Self::Genre,
+        Self::Year,
+        Self::Duration,
+    ];
+
+    /// Title and length are structural and cannot be hidden.
+    pub fn always_visible(self) -> bool {
+        matches!(self, Self::Title | Self::Duration)
+    }
+
+    pub fn label(self) -> SharedString {
+        match self {
+            Self::Index => "#".into(),
+            Self::Cover => tr("Cover", "封面").into(),
+            Self::Title => tr("Title", "标题").into(),
+            Self::Artist => strings::artist().into(),
+            Self::Album => strings::album().into(),
+            Self::Genre => strings::genre().into(),
+            Self::Year => strings::year().into(),
+            Self::Duration => tr("Length", "长度").into(),
+        }
+    }
+}
+
+/// Visibility state of the optional metadata columns.
+#[derive(Clone, Copy, Debug)]
+pub struct TrackColumns {
+    pub index: bool,
+    pub cover: bool,
+    pub artist: bool,
+    pub album: bool,
+    pub genre: bool,
+    pub year: bool,
+}
+
+impl Default for TrackColumns {
+    fn default() -> Self {
+        Self {
+            index: true,
+            cover: true,
+            artist: true,
+            album: true,
+            genre: true,
+            year: true,
+        }
+    }
+}
+
+impl TrackColumns {
+    /// Title, artist, length and index only — used by lists that are not
+    /// detail track tables (home sections, search results, the songs page).
+    pub fn compact() -> Self {
+        Self {
+            index: true,
+            cover: false,
+            artist: true,
+            album: false,
+            genre: false,
+            year: false,
+        }
+    }
+
+    pub fn visible(self, column: TrackColumn) -> bool {
+        match column {
+            TrackColumn::Index => self.index,
+            TrackColumn::Cover => self.cover,
+            TrackColumn::Title | TrackColumn::Duration => true,
+            TrackColumn::Artist => self.artist,
+            TrackColumn::Album => self.album,
+            TrackColumn::Genre => self.genre,
+            TrackColumn::Year => self.year,
+        }
+    }
+
+    pub fn toggle(&mut self, column: TrackColumn) {
+        let slot = match column {
+            TrackColumn::Index => Some(&mut self.index),
+            TrackColumn::Cover => Some(&mut self.cover),
+            TrackColumn::Artist => Some(&mut self.artist),
+            TrackColumn::Album => Some(&mut self.album),
+            TrackColumn::Genre => Some(&mut self.genre),
+            TrackColumn::Year => Some(&mut self.year),
+            TrackColumn::Title | TrackColumn::Duration => None,
+        };
+        if let Some(slot) = slot {
+            *slot = !*slot;
+        }
+    }
+}
+
+/// Case-insensitive title/artist/album/genre match used by the list filters.
+pub fn track_matches(track: &TrackResponse, needle: &str) -> bool {
+    [
+        track.title.as_deref(),
+        track.artist.as_deref(),
+        track.album.as_deref(),
+        track.genre.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| value.to_lowercase().contains(needle))
+}
+
+/// Filters by title/artist/album/genre, preserving the source order.
+pub fn filter_tracks(tracks: &[TrackResponse], needle: &str) -> Vec<TrackResponse> {
+    let needle = needle.trim().to_lowercase();
+    tracks
+        .iter()
+        .filter(|track| needle.is_empty() || track_matches(track, &needle))
+        .cloned()
+        .collect()
+}
+
+/// Track count, duration, distinct artists and distinct albums for a playlist
+/// header.
+pub fn playlist_stat_labels(tracks: &[TrackResponse]) -> Vec<String> {
+    let mut artists = HashSet::new();
+    let mut albums = HashSet::new();
+    for track in tracks {
+        if let Some(key) = entity_key(track.artist_id.as_deref(), track.artist.as_deref()) {
+            artists.insert(key);
+        }
+        if let Some(key) = entity_key(track.album_id.as_deref(), track.album.as_deref()) {
+            albums.insert(key);
+        }
+    }
+    let duration_ms = tracks
+        .iter()
+        .filter_map(|track| track.duration_ms)
+        .sum::<i64>()
+        .max(0);
+    let duration = theme::format_duration(std::time::Duration::from_millis(duration_ms as u64));
+    if crate::i18n::is_simplified_chinese() {
+        vec![
+            format!("{} 首曲目", tracks.len()),
+            duration,
+            format!("{} 位艺人", artists.len()),
+            format!("{} 张专辑", albums.len()),
+        ]
+    } else {
+        vec![
+            format!(
+                "{} {}",
+                tracks.len(),
+                if tracks.len() == 1 { "track" } else { "tracks" }
+            ),
+            duration,
+            format!(
+                "{} {}",
+                artists.len(),
+                if artists.len() == 1 {
+                    "artist"
+                } else {
+                    "artists"
+                }
+            ),
+            format!(
+                "{} {}",
+                albums.len(),
+                if albums.len() == 1 { "album" } else { "albums" }
+            ),
+        ]
+    }
+}
+
+/// Prefers the stable id, falling back to a case-insensitive name.
+fn entity_key(id: Option<&str>, name: Option<&str>) -> Option<String> {
+    if let Some(id) = id.filter(|id| !id.is_empty()) {
+        return Some(format!("id:{id}"));
+    }
+    name.map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("name:{}", name.to_lowercase()))
+}
+
+/// Resolves the cover thumbnail shown in the table's cover column.
+pub type CoverLookup = Rc<dyn Fn(&TrackResponse) -> Option<Arc<Image>>>;
+
 pub struct TrackTable<'a> {
     tracks: &'a [TrackResponse],
     current_id: Option<&'a str>,
-    show_album: bool,
-    show_index: bool,
+    columns: TrackColumns,
     id_prefix: SharedString,
     on_play: PlayHandler,
     on_menu: MenuHandler,
+    cover: Option<CoverLookup>,
 }
 
 impl<'a> TrackTable<'a> {
@@ -39,21 +237,33 @@ impl<'a> TrackTable<'a> {
         Self {
             tracks,
             current_id,
-            show_album: true,
-            show_index: true,
+            columns: TrackColumns::default(),
             id_prefix: SharedString::from("track"),
             on_play,
             on_menu,
+            cover: None,
         }
     }
 
     pub fn show_album(mut self, show: bool) -> Self {
-        self.show_album = show;
+        self.columns.album = show;
         self
     }
 
     pub fn show_index(mut self, show: bool) -> Self {
-        self.show_index = show;
+        self.columns.index = show;
+        self
+    }
+
+    /// Applies the user-selected column visibility.
+    pub fn columns(mut self, columns: TrackColumns) -> Self {
+        self.columns = columns;
+        self
+    }
+
+    /// Supplies the thumbnail lookup used by the cover column.
+    pub fn cover_lookup(mut self, lookup: CoverLookup) -> Self {
+        self.cover = Some(lookup);
         self
     }
 
@@ -65,14 +275,18 @@ impl<'a> TrackTable<'a> {
 
     pub fn render(&self, p: &Palette) -> Div {
         let mut list = div().w_full().flex().flex_col();
-        list = list.child(header(p, self.show_album, self.show_index));
+        list = list.child(header(p, self.columns));
         for (index, track) in self.tracks.iter().enumerate() {
+            let cover = self
+                .cover
+                .as_ref()
+                .and_then(|lookup| lookup(track));
             list = list.child(row(
                 index,
                 track,
                 self.current_id,
-                self.show_album,
-                self.show_index,
+                self.columns,
+                cover,
                 &self.id_prefix,
                 p,
                 self.on_play.clone(),
@@ -83,9 +297,9 @@ impl<'a> TrackTable<'a> {
     }
 }
 
-fn header(p: &Palette, show_album: bool, show_index: bool) -> Div {
+fn header(p: &Palette, columns: TrackColumns) -> Div {
     div()
-        .h(px(32.))
+        .h(px(34.))
         .px(px(10.))
         .flex()
         .items_center()
@@ -93,21 +307,33 @@ fn header(p: &Palette, show_album: bool, show_index: bool) -> Div {
         .border_color(theme::separator(p))
         .text_size(px(12.))
         .text_color(theme::muted(p))
-        .when(show_index, |header| {
-            header.child(div().w(px(34.)).child("#"))
+        .when(columns.index, |header| {
+            header.child(div().w(px(34.)).flex_shrink_0().child("#"))
+        })
+        .when(columns.cover, |header| {
+            header.child(div().w(px(42.)).flex_shrink_0().child(tr("Cover", "封面")))
         })
         .child(div().flex_1().min_w_0().child(tr("Title", "标题")))
-        .child(div().w(px(180.)).px(px(10.)).child(strings::artist()))
-        .when(show_album, |header| {
-            header.child(div().w(px(200.)).px(px(10.)).child(strings::album()))
+        .when(columns.artist, |header| {
+            header.child(div().w(px(160.)).px(px(10.)).child(strings::artist()))
+        })
+        .when(columns.album, |header| {
+            header.child(div().w(px(180.)).px(px(10.)).child(strings::album()))
+        })
+        .when(columns.genre, |header| {
+            header.child(div().w(px(110.)).px(px(10.)).child(strings::genre()))
+        })
+        .when(columns.year, |header| {
+            header.child(div().w(px(60.)).px(px(10.)).child(strings::year()))
         })
         .child(
             div()
                 .w(px(64.))
+                .flex_shrink_0()
                 .text_align(gpui_kit::TextAlign::Right)
-                .child(strings::time()),
+                .child(tr("Length", "长度")),
         )
-        .child(div().w(px(36.)))
+        .child(div().w(px(36.)).flex_shrink_0())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -115,8 +341,8 @@ fn row(
     index: usize,
     track: &TrackResponse,
     current_id: Option<&str>,
-    show_album: bool,
-    show_index: bool,
+    columns: TrackColumns,
+    cover: Option<Arc<Image>>,
     id_prefix: &SharedString,
     p: &Palette,
     on_play: PlayHandler,
@@ -143,6 +369,18 @@ fn row(
         .filter(|album| !album.trim().is_empty())
         .unwrap_or("—")
         .to_owned()
+        .into();
+    let genre: SharedString = track
+        .genre
+        .as_deref()
+        .filter(|genre| !genre.trim().is_empty())
+        .unwrap_or("—")
+        .to_owned()
+        .into();
+    let year: SharedString = track
+        .release_year
+        .map(|year| year.to_string())
+        .unwrap_or_else(|| "—".to_owned())
         .into();
     let duration = theme::format_millis(track.duration_ms);
 
@@ -176,7 +414,7 @@ fn row(
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             more(menu_track.clone(), event.position, window, cx);
         })
-        .when(show_index, |row| {
+        .when(columns.index, |row| {
             row.child(
                 div()
                     .w(px(34.))
@@ -186,6 +424,14 @@ fn row(
                         cell.child(icons::icon(IconName::Volume2, 14., accent))
                     })
                     .when(!playing, |cell| cell.child((index + 1).to_string())),
+            )
+        })
+        .when(columns.cover, |row| {
+            row.child(
+                div()
+                    .w(px(42.))
+                    .flex_shrink_0()
+                    .child(super::cover::cover(cover.as_ref(), 30., 4., p)),
             )
         })
         .child(
@@ -200,24 +446,47 @@ fn row(
                     cell.child(icons::icon(IconName::Heart, 13., accent))
                 }),
         )
-        .child(
-            div()
-                .w(px(180.))
-                .flex_shrink_0()
-                .px(px(10.))
-                .truncate()
-                .text_color(muted)
-                .child(artist),
-        )
-        .when(show_album, |row| {
+        .when(columns.artist, |row| {
             row.child(
                 div()
-                    .w(px(200.))
+                    .w(px(160.))
+                    .flex_shrink_0()
+                    .px(px(10.))
+                    .truncate()
+                    .text_color(muted)
+                    .child(artist),
+            )
+        })
+        .when(columns.album, |row| {
+            row.child(
+                div()
+                    .w(px(180.))
                     .flex_shrink_0()
                     .px(px(10.))
                     .truncate()
                     .text_color(muted)
                     .child(album),
+            )
+        })
+        .when(columns.genre, |row| {
+            row.child(
+                div()
+                    .w(px(110.))
+                    .flex_shrink_0()
+                    .px(px(10.))
+                    .truncate()
+                    .text_color(muted)
+                    .child(genre),
+            )
+        })
+        .when(columns.year, |row| {
+            row.child(
+                div()
+                    .w(px(60.))
+                    .flex_shrink_0()
+                    .px(px(10.))
+                    .text_color(muted)
+                    .child(year),
             )
         })
         .child(

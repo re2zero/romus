@@ -3,8 +3,9 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use dtk_gpui::theme::ActiveDtkTheme;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, Context, EventEmitter, Image, IntoElement, ParentElement,
+    AnyElement, Context, Entity, EventEmitter, Image, IntoElement, ParentElement,
     Render, SharedString, Styled, Task, Window, div, prelude::*, px,
 };
 
@@ -23,7 +24,10 @@ use crate::{
         icons::IconName,
         strings,
         theme,
-        track_list::{MenuHandler, PlayHandler, TrackTable},
+        track_list::{
+            CoverLookup, MenuHandler, PlayHandler, TrackColumn, TrackColumns, TrackTable,
+            filter_tracks, playlist_stat_labels,
+        },
         widgets,
     },
 };
@@ -44,6 +48,12 @@ enum ArtistsView {
 
 pub struct ArtistsPage {
     services: Services,
+    filter_input: Entity<InputState>,
+    filter: String,
+    columns: TrackColumns,
+    /// Mirrors `queue.shuffle` so the header mode selector stays in sync with
+    /// the transport controls without re-rendering on every timeline tick.
+    shuffle_mode: bool,
     artists: Vec<ArtistResponse>,
     covers: HashMap<String, Arc<Image>>,
     album_covers: HashMap<String, Arc<Image>>,
@@ -59,9 +69,33 @@ pub struct ArtistsPage {
 impl EventEmitter<PageEvent> for ArtistsPage {}
 
 impl ArtistsPage {
-    pub fn new(_cx: &mut Context<Self>, services: Services) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, services: Services) -> Self {
+        let filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Filter tracks…", "筛选曲目…")));
+        cx.subscribe(&filter_input, |page, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                page.filter = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        })
+        .detach();
+        let shuffle_mode = services.playback.read(cx).queue.shuffle;
+        let playback = services.playback.clone();
+        cx.observe(&playback, |page, playback, cx| {
+            let shuffle = playback.read(cx).queue.shuffle;
+            if page.shuffle_mode != shuffle {
+                page.shuffle_mode = shuffle;
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe(&services.artwork, |_, _, cx| cx.notify()).detach();
         Self {
             services,
+            filter_input,
+            filter: String::new(),
+            columns: TrackColumns::default(),
+            shuffle_mode,
             artists: Vec::new(),
             covers: HashMap::new(),
             album_covers: HashMap::new(),
@@ -266,12 +300,14 @@ impl ArtistsPage {
                 }
                 *loading = false;
                 let mut album_covers_ready = false;
+                let mut prefetch_tracks = Vec::new();
                 match result {
                     Ok(Ok((response, album_items, track_items, artwork))) => {
                         *artist = Some(response);
                         *albums = album_items;
                         *tracks = track_items;
                         album_covers_ready = true;
+                        prefetch_tracks = tracks.clone();
                         if let Some(artwork) = artwork {
                             *art = cover::from_bytes(
                                 artwork.bytes,
@@ -285,6 +321,11 @@ impl ArtistsPage {
                     Err(join_error) => *error = Some(join_error.to_string()),
                 }
                 cx.notify();
+                if !prefetch_tracks.is_empty() {
+                    page.services
+                        .artwork
+                        .update(cx, |cache, cx| cache.prefetch(&prefetch_tracks, cx));
+                }
                 if album_covers_ready {
                     page.load_album_covers(cx);
                 }
@@ -338,6 +379,15 @@ impl ArtistsPage {
         }));
     }
 
+    fn toggle_column(&mut self, column: TrackColumn, cx: &mut Context<Self>) {
+        self.columns.toggle(column);
+        cx.notify();
+    }
+
+    fn filter_edit(&self, cx: &mut Context<Self>) -> AnyElement {
+        crate::ui::play_controls::filter_edit(&self.filter_input, cx)
+    }
+
     fn play_handler(&self, tracks: Vec<TrackResponse>) -> PlayHandler {
         let playback = self.services.playback.clone();
         Rc::new(move |track, _, cx| {
@@ -373,7 +423,7 @@ impl Render for ArtistsPage {
                 loading,
                 error,
             } => self
-                .render_detail(&p, id, artist, albums, tracks, cover, loading, error)
+                .render_detail(&p, cx, id, artist, albums, tracks, cover, loading, error)
                 .into_any_element(),
         }
     }
@@ -496,6 +546,7 @@ impl ArtistsPage {
     fn render_detail(
         &self,
         p: &dtk_gpui::theme::Palette,
+        cx: &mut Context<Self>,
         id: String,
         artist: Option<ArtistResponse>,
         albums: Vec<AlbumResponse>,
@@ -516,20 +567,20 @@ impl ArtistsPage {
             .map(|artist| artist.name.clone())
             .unwrap_or_else(|| strings::artist().to_owned())
             .into();
-        let meta = artist.as_ref().map(|artist| {
-            if crate::i18n::is_simplified_chinese() {
-                format!("{} 张专辑 · {} 首歌曲", artist.album_count, artist.track_count)
-            } else {
-                format!(
-                    "{} albums · {} songs",
-                    artist.album_count, artist.track_count
-                )
-            }
-        });
         let origin = artist.as_ref().map(|artist| QueueOrigin::Playlist {
             id: artist.id.clone(),
             name: artist.name.clone(),
         });
+        let all_tracks = tracks.clone();
+        let tracks = filter_tracks(&all_tracks, &self.filter);
+        let stats = playlist_stat_labels(&all_tracks);
+        let meta = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .children(stats.into_iter().map(|label| widgets::stat_pill(label, p)))
+            .into_any_element();
 
         let play_tracks = tracks.clone();
         let play_all = {
@@ -576,18 +627,47 @@ impl ArtistsPage {
             })
             .collect::<Vec<_>>();
 
-        let header = widgets::detail_header(
+        let mode_button = crate::ui::play_controls::play_mode_button(
+            "artist-play-mode",
+            &playback,
+            self.shuffle_mode,
             p,
+        )
+        .into_any_element();
+        let columns_button = {
+            let page = cx.entity().downgrade();
+            crate::ui::play_controls::columns_button(
+                "artist-columns",
+                self.columns,
+                p,
+                move |column, cx| {
+                    if let Some(page) = page.upgrade() {
+                        page.update(cx, |page, cx| page.toggle_column(column, cx));
+                    }
+                },
+            )
+            .into_any_element()
+        };
+        let cover_lookup: CoverLookup = {
+            let covers = self.services.artwork.read(cx).covers_for(&tracks);
+            Rc::new(move |track| covers.get(&track.id).cloned())
+        };
+
+        let header = widgets::detail_header_with_meta(
+            p,
+            artwork.clone(),
             cover::cover(artwork.as_ref(), 132., 66., p).into_any_element(),
             name,
             None,
             None,
-            meta.map(SharedString::from),
+            Some(meta),
             vec![
                 dtk_gpui::widgets::PushButton::suggest("artist-play", tr("Play", "播放"))
                     .disabled(tracks.is_empty())
                     .on_click(play_all)
                     .into_any_element(),
+                mode_button,
+                columns_button,
             ],
         );
 
@@ -620,7 +700,12 @@ impl ArtistsPage {
         } else if let Some(error) = error {
             widgets::empty_state(p, IconName::TriangleAlert, error).into_any_element()
         } else if tracks.is_empty() {
-            widgets::empty_state(p, IconName::Music, strings::artists_empty()).into_any_element()
+            let (icon, label) = if all_tracks.is_empty() {
+                (IconName::Music, strings::artists_empty())
+            } else {
+                (IconName::Search, tr("No matching tracks", "没有匹配的曲目"))
+            };
+            widgets::empty_state(p, icon, label).into_any_element()
         } else {
             let table = TrackTable::new(
                 &tracks,
@@ -628,6 +713,8 @@ impl ArtistsPage {
                 self.play_handler(tracks.clone()),
                 self.menu_handler(),
             )
+            .columns(self.columns)
+            .cover_lookup(cover_lookup)
             .render(p)
             .rounded(px(8.))
             .border_1()
@@ -642,11 +729,12 @@ impl ArtistsPage {
         };
 
         let _ = id;
-        widgets::detail_page(
+        widgets::detail_page_with_trailing(
             "artist-detail-scroll",
             p,
             back,
             Some(strings::artist().into()),
+            Some(self.filter_edit(cx)),
             vec![header.into_any_element(), albums_section, body],
         )
     }

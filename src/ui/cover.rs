@@ -46,11 +46,16 @@ pub fn placeholder(size: f32, radius: f32, p: &Palette) -> AnyElement {
 
 /// Builds a GPUI image from encoded bytes (covers fetched from the CDN).
 pub fn from_bytes(bytes: Vec<u8>, content_type: &str, _key: &str) -> Option<Arc<Image>> {
-    let (content_type, bytes) = crate::utils::image::downscale(
-        bytes,
-        content_type,
-        crate::utils::image::ARTWORK_MAX_EDGE,
-    );
+    decode(bytes, content_type, crate::utils::image::ARTWORK_MAX_EDGE)
+}
+
+/// Builds a small GPUI image for the track-table cover column.
+pub fn thumbnail(bytes: Vec<u8>, content_type: &str, max_edge: u32) -> Option<Arc<Image>> {
+    decode(bytes, content_type, max_edge)
+}
+
+fn decode(bytes: Vec<u8>, content_type: &str, max_edge: u32) -> Option<Arc<Image>> {
+    let (content_type, bytes) = crate::utils::image::downscale(bytes, content_type, max_edge);
     let format = ImageFormat::from_mime_type(&content_type).unwrap_or(ImageFormat::Jpeg);
     Some(Arc::new(Image::from_bytes(format, bytes)))
 }

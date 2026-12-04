@@ -3,8 +3,9 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use dtk_gpui::theme::ActiveDtkTheme;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, Context, EventEmitter, Image, IntoElement, ParentElement,
+    AnyElement, Context, Entity, EventEmitter, Image, IntoElement, ParentElement,
     Render, SharedString, Styled, Task, Window, div, prelude::*, px,
 };
 
@@ -23,7 +24,10 @@ use crate::{
         icons::IconName,
         strings,
         theme,
-        track_list::{MenuHandler, PlayHandler, TrackTable},
+        track_list::{
+            CoverLookup, MenuHandler, PlayHandler, TrackColumn, TrackColumns, TrackTable,
+            filter_tracks, playlist_stat_labels,
+        },
         widgets,
     },
 };
@@ -43,6 +47,12 @@ enum AlbumsView {
 
 pub struct AlbumsPage {
     services: Services,
+    filter_input: Entity<InputState>,
+    filter: String,
+    columns: TrackColumns,
+    /// Mirrors `queue.shuffle` so the header mode selector stays in sync with
+    /// the transport controls without re-rendering on every timeline tick.
+    shuffle_mode: bool,
     albums: Vec<AlbumResponse>,
     covers: HashMap<String, Arc<Image>>,
     view: AlbumsView,
@@ -57,9 +67,33 @@ pub struct AlbumsPage {
 impl EventEmitter<PageEvent> for AlbumsPage {}
 
 impl AlbumsPage {
-    pub fn new(_cx: &mut Context<Self>, services: Services) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, services: Services) -> Self {
+        let filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Filter tracks…", "筛选曲目…")));
+        cx.subscribe(&filter_input, |page, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                page.filter = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        })
+        .detach();
+        let shuffle_mode = services.playback.read(cx).queue.shuffle;
+        let playback = services.playback.clone();
+        cx.observe(&playback, |page, playback, cx| {
+            let shuffle = playback.read(cx).queue.shuffle;
+            if page.shuffle_mode != shuffle {
+                page.shuffle_mode = shuffle;
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe(&services.artwork, |_, _, cx| cx.notify()).detach();
         Self {
             services,
+            filter_input,
+            filter: String::new(),
+            columns: TrackColumns::default(),
+            shuffle_mode,
             albums: Vec::new(),
             covers: HashMap::new(),
             view: AlbumsView::Grid,
@@ -276,6 +310,10 @@ impl AlbumsPage {
                             );
                         }
                         *error = None;
+                        let tracks = tracks.clone();
+                        page.services
+                            .artwork
+                            .update(cx, |cache, cx| cache.prefetch(&tracks, cx));
                     }
                     Ok(Err(api_error)) => *error = Some(api_error.user_message()),
                     Err(join_error) => *error = Some(join_error.to_string()),
@@ -283,6 +321,15 @@ impl AlbumsPage {
                 cx.notify();
             });
         }));
+    }
+
+    fn toggle_column(&mut self, column: TrackColumn, cx: &mut Context<Self>) {
+        self.columns.toggle(column);
+        cx.notify();
+    }
+
+    fn filter_edit(&self, cx: &mut Context<Self>) -> AnyElement {
+        crate::ui::play_controls::filter_edit(&self.filter_input, cx)
     }
 
     fn play_handler(&self, tracks: Vec<TrackResponse>) -> PlayHandler {
@@ -319,7 +366,7 @@ impl Render for AlbumsPage {
                 loading,
                 error,
             } => self
-                .render_detail(&p, id, album, tracks, cover, loading, error)
+                .render_detail(&p, cx, id, album, tracks, cover, loading, error)
                 .into_any_element(),
         }
     }
@@ -439,6 +486,7 @@ impl AlbumsPage {
     fn render_detail(
         &self,
         p: &dtk_gpui::theme::Palette,
+        cx: &mut Context<Self>,
         id: String,
         album: Option<AlbumResponse>,
         tracks: Vec<TrackResponse>,
@@ -458,17 +506,21 @@ impl AlbumsPage {
             .map(|album| album.album_artist_name.clone())
             .unwrap_or_default()
             .into();
-        let meta = album.as_ref().map(|album| {
-            let mut parts = Vec::new();
-            if let Some(year) = album.release_year {
-                parts.push(year.to_string());
-            }
-            parts.push(theme::format_summary(
-                album.track_count.max(0) as usize,
-                album.duration_ms,
-            ));
-            parts.join(" · ")
-        });
+        let all_tracks = tracks.clone();
+        let tracks = filter_tracks(&all_tracks, &self.filter);
+        let mut stats = album
+            .as_ref()
+            .and_then(|album| album.release_year)
+            .map(|year| vec![year.to_string()])
+            .unwrap_or_default();
+        stats.extend(playlist_stat_labels(&all_tracks));
+        let meta = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .children(stats.into_iter().map(|label| widgets::stat_pill(label, p)))
+            .into_any_element();
         let origin = album.as_ref().map(|album| QueueOrigin::Album {
             id: album.id.clone(),
             name: album.name.clone(),
@@ -477,20 +529,10 @@ impl AlbumsPage {
         let play_tracks = tracks.clone();
         let play_all = {
             let playback = playback.clone();
-            let tracks = tracks.clone();
             let origin = origin.clone();
             move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
                 playback.update(cx, |playback, cx| {
-                    playback.play_from(tracks.clone(), 0, false, origin.clone(), cx)
-                });
-            }
-        };
-        let shuffle_all = {
-            let playback = playback.clone();
-            let origin = origin.clone();
-            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
-                playback.update(cx, |playback, cx| {
-                    playback.play_from(play_tracks.clone(), 0, true, origin.clone(), cx)
+                    playback.play_from(play_tracks.clone(), 0, false, origin.clone(), cx)
                 });
             }
         };
@@ -501,28 +543,48 @@ impl AlbumsPage {
                 .into_any_element()
         };
 
-        let actions: Vec<AnyElement> = vec![
-            dtk_gpui::widgets::PushButton::suggest("album-play", tr("Play", "播放"))
-                .disabled(tracks.is_empty())
-                .on_click(play_all)
-                .into_any_element(),
-            widgets::text_button(
-                "album-shuffle",
-                tr("Shuffle", "随机播放"),
-                p,
-                shuffle_all,
-            )
-            .into_any_element(),
-        ];
-
-        let header = widgets::detail_header(
+        let mode_button = crate::ui::play_controls::play_mode_button(
+            "album-play-mode",
+            &playback,
+            self.shuffle_mode,
             p,
+        )
+        .into_any_element();
+        let columns_button = {
+            let page = cx.entity().downgrade();
+            crate::ui::play_controls::columns_button(
+                "album-columns",
+                self.columns,
+                p,
+                move |column, cx| {
+                    if let Some(page) = page.upgrade() {
+                        page.update(cx, |page, cx| page.toggle_column(column, cx));
+                    }
+                },
+            )
+            .into_any_element()
+        };
+        let cover_lookup: CoverLookup = {
+            let covers = self.services.artwork.read(cx).covers_for(&tracks);
+            Rc::new(move |track| covers.get(&track.id).cloned())
+        };
+
+        let header = widgets::detail_header_with_meta(
+            p,
+            artwork.clone(),
             cover::cover(artwork.as_ref(), 168., 10., p).into_any_element(),
             title,
             (!artist.is_empty()).then_some(artist),
             None,
-            meta.map(SharedString::from),
-            actions,
+            Some(meta),
+            vec![
+                dtk_gpui::widgets::PushButton::suggest("album-play", tr("Play", "播放"))
+                    .disabled(tracks.is_empty())
+                    .on_click(play_all)
+                    .into_any_element(),
+                mode_button,
+                columns_button,
+            ],
         );
 
         let body: AnyElement = if loading {
@@ -536,8 +598,15 @@ impl AlbumsPage {
         } else if let Some(error) = error {
             widgets::empty_state(p, IconName::TriangleAlert, error).into_any_element()
         } else if tracks.is_empty() {
-            widgets::empty_state(p, IconName::Music, tr("No tracks on this album", "专辑中没有歌曲"))
-                .into_any_element()
+            let (icon, label) = if all_tracks.is_empty() {
+                (
+                    IconName::Music,
+                    tr("No tracks on this album", "专辑中没有歌曲"),
+                )
+            } else {
+                (IconName::Search, tr("No matching tracks", "没有匹配的曲目"))
+            };
+            widgets::empty_state(p, icon, label).into_any_element()
         } else {
             TrackTable::new(
                 &tracks,
@@ -545,7 +614,8 @@ impl AlbumsPage {
                 self.play_handler(tracks.clone()),
                 self.menu_handler(),
             )
-            .show_album(false)
+            .columns(self.columns)
+            .cover_lookup(cover_lookup)
             .render(p)
             .rounded(px(8.))
             .border_1()
@@ -554,11 +624,12 @@ impl AlbumsPage {
         };
 
         let _ = id;
-        widgets::detail_page(
+        widgets::detail_page_with_trailing(
             "album-detail-scroll",
             p,
             back,
             Some(strings::album().into()),
+            Some(self.filter_edit(cx)),
             vec![header.into_any_element(), body],
         )
     }

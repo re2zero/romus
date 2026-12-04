@@ -18,6 +18,7 @@ pub struct AudioMetadata {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    pub genre: Option<String>,
     pub year: Option<String>,
     pub lyrics: Option<String>,
     pub artwork: Option<EmbeddedArtwork>,
@@ -118,6 +119,7 @@ fn parse_wav_info(metadata: &mut AudioMetadata, data: &[u8]) {
             b"INAM" => metadata.title = value,
             b"IART" => metadata.artist = value,
             b"IPRD" => metadata.album = value,
+            b"IGNR" => metadata.genre = value,
             b"ICRD" | b"IDIT" => metadata.year = value.map(|value| year_part(&value)),
             b"ILYR" => metadata.lyrics = value,
             _ => {}
@@ -222,6 +224,7 @@ fn apply_comment(metadata: &mut AudioMetadata, comment: &str) {
         "TITLE" => metadata.title = value,
         "ARTIST" | "ALBUMARTIST" => metadata.artist = value,
         "ALBUM" => metadata.album = value,
+        "GENRE" => metadata.genre = value,
         "DATE" | "YEAR" => metadata.year = value.map(|value| year_part(&value)),
         "LYRICS" | "UNSYNCEDLYRICS" | "UNSYNCED LYRICS" => metadata.lyrics = value,
         _ => {}
@@ -237,6 +240,9 @@ fn merge_metadata(target: &mut AudioMetadata, source: AudioMetadata) {
     }
     if target.album.is_none() {
         target.album = source.album;
+    }
+    if target.genre.is_none() {
+        target.genre = source.genre;
     }
     if target.year.is_none() {
         target.year = source.year;
@@ -303,13 +309,14 @@ mod tests {
 
     fn id3_file() -> tempfile::TempPath {
         let title = frame(b"TIT2", b"\x03Hello");
+        let genre = frame(b"TCON", b"\x03Rock");
         let mut picture = vec![
             0, b'i', b'm', b'a', b'g', b'e', b'/', b'j', b'p', b'e', b'g',
         ];
         picture.extend_from_slice(&[0, 0, 0, 0xff, 0xd8, 0xff, 0x01, 0x02]);
         // mime terminator, picture type, empty description terminator, image.
         let picture = frame(b"APIC", &picture);
-        let body = [title.as_slice(), picture.as_slice()].concat();
+        let body = [title.as_slice(), genre.as_slice(), picture.as_slice()].concat();
         let size = body.len() as u32;
         let synchsafe = [
             ((size >> 21) & 0x7f) as u8,
@@ -330,6 +337,7 @@ mod tests {
         let path = id3_file();
         let metadata = read_audio_metadata_with_artwork(&path, false).unwrap();
         assert_eq!(metadata.title.as_deref(), Some("Hello"));
+        assert_eq!(metadata.genre.as_deref(), Some("Rock"));
         assert!(metadata.artwork_present);
         assert!(metadata.artwork.is_none());
     }

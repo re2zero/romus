@@ -20,6 +20,8 @@ pub struct MenuItem {
     pub enabled: bool,
     pub danger: bool,
     pub checked: bool,
+    /// Draws an empty checkbox for unchecked rows (used by column toggles).
+    pub checkbox: bool,
     pub separator_before: bool,
     action: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
@@ -32,9 +34,17 @@ impl MenuItem {
             enabled: true,
             danger: false,
             checked: false,
+            checkbox: false,
             separator_before: false,
             action: None,
         }
+    }
+
+    /// Marks the row as a checkbox: checked rows show a check, unchecked rows
+    /// keep an aligned empty box.
+    pub fn checkbox(mut self) -> Self {
+        self.checkbox = true;
+        self
     }
 
     pub fn icon(mut self, icon: IconName) -> Self {
@@ -71,6 +81,10 @@ impl MenuItem {
 pub struct ContextMenu {
     open: bool,
     position: Point<Pixels>,
+    width: f32,
+    /// Dropdowns hang below their anchor and line up with its right edge;
+    /// context menus open down-right from the pointer.
+    align_right: bool,
     items: Vec<MenuItem>,
 }
 
@@ -89,7 +103,7 @@ impl Render for ContextMenu {
         }
         let p = cx.dtk_palette().clone();
         let window_size = window.bounds().size;
-        let width = 236.0;
+        let width = self.width;
         let item_height = 32.0;
         let separators = self
             .items
@@ -99,8 +113,20 @@ impl Render for ContextMenu {
         let height = self.items.len() as f32 * item_height + separators as f32 * 9.0 + 12.0;
         let max_left = (window_size.width.as_f32() - width - 8.0).max(0.0);
         let max_top = (window_size.height.as_f32() - height - 8.0).max(0.0);
-        let left = self.position.x.as_f32().min(max_left).max(0.0);
-        let top = self.position.y.as_f32().min(max_top).max(0.0);
+        let left = if self.align_right {
+            self.position.x.as_f32() - width
+        } else {
+            self.position.x.as_f32()
+        }
+        .min(max_left)
+        .max(0.0);
+        let top = if self.align_right {
+            self.position.y.as_f32() + 6.0
+        } else {
+            self.position.y.as_f32()
+        }
+        .min(max_top)
+        .max(0.0);
 
         let dismiss = cx.entity().downgrade();
         let dismiss_right = dismiss.clone();
@@ -114,6 +140,7 @@ impl Render for ContextMenu {
                 let enabled = item.enabled;
                 let danger = item.danger;
                 let checked = item.checked;
+                let checkbox = item.checkbox;
                 let icon = item.icon;
                 let separator = item.separator_before;
                 let action = item.action.clone();
@@ -165,6 +192,16 @@ impl Render for ContextMenu {
                                     14.,
                                     theme::accent(&p2),
                                 ))
+                            })
+                            .when(!checked && checkbox, |row| {
+                                row.child(
+                                    div()
+                                        .size(px(14.))
+                                        .flex_none()
+                                        .rounded(px(3.))
+                                        .border_1()
+                                        .border_color(theme::separator(&p2)),
+                                )
                             })
                             .when_some(icon.filter(|_| !checked), |row, icon| {
                                 row.child(super::icons::icon(icon, 14., theme::muted(&p2)))
@@ -234,6 +271,8 @@ pub fn init(cx: &mut App) {
     let menu = cx.new(|_| ContextMenu {
         open: false,
         position: Point::default(),
+        width: 236.0,
+        align_right: false,
         items: Vec::new(),
     });
     cx.set_global(GlobalMenu(menu));
@@ -255,6 +294,25 @@ pub fn open(
     let menu = cx.global::<GlobalMenu>().0.clone();
     menu.update(cx, |menu, cx| {
         menu.position = position;
+        menu.width = 236.0;
+        menu.align_right = false;
+        menu.items = items;
+        menu.open = true;
+        cx.notify();
+    });
+}
+
+/// Opens a dropdown menu below `anchor` (the button's bottom-right corner),
+/// with the menu's right edge lined up with the button.
+pub fn open_dropdown(anchor: Point<Pixels>, width: f32, items: Vec<MenuItem>, cx: &mut App) {
+    if items.is_empty() {
+        return;
+    }
+    let menu = cx.global::<GlobalMenu>().0.clone();
+    menu.update(cx, |menu, cx| {
+        menu.position = anchor;
+        menu.width = width;
+        menu.align_right = true;
         menu.items = items;
         menu.open = true;
         cx.notify();

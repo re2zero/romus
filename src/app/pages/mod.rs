@@ -23,7 +23,7 @@ use crate::{
     domain::{Page, PlayList},
     i18n::tr,
     services::{api::TrackResponse, library_api},
-    state::{ImportEvent, ImportManager, PlaybackController, PlaylistStore},
+    state::{ArtworkCache, ImportEvent, ImportManager, PlaybackController, PlaylistStore},
     ui::{cover, feedback, icons::IconName, menu, strings, theme, widgets},
 };
 
@@ -33,6 +33,8 @@ pub struct Services {
     pub playback: Entity<PlaybackController>,
     pub playlists: Entity<PlaylistStore>,
     pub imports: Entity<ImportManager>,
+    /// Thumbnails for the track-table cover column.
+    pub artwork: Entity<ArtworkCache>,
     nav: Rc<RefCell<Option<WeakEntity<PageHost>>>>,
 }
 
@@ -41,11 +43,13 @@ impl Services {
         playback: Entity<PlaybackController>,
         playlists: Entity<PlaylistStore>,
         imports: Entity<ImportManager>,
+        artwork: Entity<ArtworkCache>,
     ) -> Self {
         Self {
             playback,
             playlists,
             imports,
+            artwork,
             nav: Rc::new(RefCell::new(None)),
         }
     }
@@ -119,25 +123,27 @@ impl PageHost {
         imports: Entity<ImportManager>,
     ) -> Self {
         cx.observe(&playback, |_, _, cx| cx.notify()).detach();
-        let services = Services::new(playback, playlists.clone(), imports.clone());
+        let artwork = cx.new(|_| ArtworkCache::default());
+        let services = Services::new(playback, playlists.clone(), imports.clone(), artwork);
         let home_services = services.clone();
         let home = cx.new(|cx| home::HomePage::new(cx, home_services));
         let songs_services = services.clone();
         let songs = cx.new(|cx| songs::SongsPage::new(window, cx, songs_services));
         let albums_services = services.clone();
-        let albums = cx.new(|cx| albums::AlbumsPage::new(cx, albums_services));
+        let albums = cx.new(|cx| albums::AlbumsPage::new(window, cx, albums_services));
         let artists_services = services.clone();
-        let artists = cx.new(|cx| artists::ArtistsPage::new(cx, artists_services));
+        let artists = cx.new(|cx| artists::ArtistsPage::new(window, cx, artists_services));
         let liked_services = services.clone();
-        let liked = cx.new(|cx| liked::LikedPage::new(cx, liked_services));
+        let liked = cx.new(|cx| liked::LikedPage::new(window, cx, liked_services));
         let playlists_services = services.clone();
-        let playlists_page = cx.new(|cx| playlists::PlaylistsPage::new(cx, playlists_services));
+        let playlists_page =
+            cx.new(|cx| playlists::PlaylistsPage::new(window, cx, playlists_services));
         let search_services = services.clone();
         let search = cx.new(|cx| search::SearchPage::new(cx, search_services));
         let settings_services = services.clone();
         let settings = cx.new(|cx| settings::SettingsPage::new(cx, settings_services));
         let online_services = services.clone();
-        let online = cx.new(|cx| online::OnlinePage::new(cx, online_services));
+        let online = cx.new(|cx| online::OnlinePage::new(window, cx, online_services));
 
         cx.subscribe(&home, |host, _, event: &PageEvent, cx| {
             host.on_page_event(event.clone(), cx)

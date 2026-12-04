@@ -22,7 +22,7 @@ use crate::{
         icons::IconName,
         strings,
         theme,
-        track_list::{MenuHandler, PlayHandler, TrackTable},
+        track_list::{MenuHandler, PlayHandler, TrackColumns, TrackTable},
         widgets,
     },
 };
@@ -393,6 +393,7 @@ impl HomePage {
             self.play_handler(tracks),
             self.menu_handler(),
         )
+        .columns(TrackColumns::compact())
         .render(p)
         .rounded(px(8.))
         .border_1()
@@ -425,6 +426,7 @@ impl HomePage {
             self.play_handler(tracks),
             self.menu_handler(),
         )
+        .columns(TrackColumns::compact())
         .render(p)
         .rounded(px(8.))
         .border_1()

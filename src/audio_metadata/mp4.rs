@@ -118,6 +118,7 @@ fn apply_mp4_value(metadata: &mut AudioMetadata, atom_type: &[u8], value: String
         [0xa9, b'n', b'a', b'm'] => metadata.title = value,
         [0xa9, b'A', b'R', b'T'] | b"aART" => metadata.artist = value,
         [0xa9, b'a', b'l', b'b'] => metadata.album = value,
+        [0xa9, b'g', b'e', b'n'] => metadata.genre = value,
         [0xa9, b'd', b'a', b'y'] => metadata.year = value.map(|value| year_part(&value)),
         [0xa9, b'l', b'y', b'r'] => metadata.lyrics = value,
         _ => {}
