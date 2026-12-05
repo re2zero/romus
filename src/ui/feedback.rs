@@ -164,11 +164,15 @@ pub fn init(cx: &mut App) {
 /// Renders the active notification at the bottom edge of its positioned parent.
 pub fn layer(cx: &mut App) -> Div {
     let feedback = cx.global::<GlobalFeedback>().0.clone();
+    let player_height = cx
+        .try_global::<crate::services::config::LoadedClientConfig>()
+        .map(|config| config.config.player_height)
+        .unwrap_or(theme::PLAYER_BAR_HEIGHT);
     div()
         .absolute()
         .left_0()
         .right_0()
-        .bottom(px(theme::PLAYER_BAR_HEIGHT + 14.))
+        .bottom(px(player_height + 14.))
         .flex()
         .justify_center()
         .child(feedback)

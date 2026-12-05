@@ -13,8 +13,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, SharedString, Stateful, Styled, Task, Window,
-    WindowBounds, div, prelude::*, px,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render,
+    SharedString, Stateful, Styled, Task, Window, WindowBounds, div, prelude::*, px,
 };
 
 use crate::{
@@ -68,6 +68,9 @@ pub struct Shell {
     volume_sync: f32,
     progress_sync: f32,
     seek_task: Option<Task<()>>,
+    /// Bottom player height, adjustable by dragging the top edge.
+    player_height: f32,
+    player_resize: Option<(f32, f32)>,
     mini_window: Option<AnyWindowHandle>,
     main_bounds: WindowBounds,
     windowed_bounds: Bounds<Pixels>,
@@ -224,6 +227,14 @@ impl Shell {
         // entity so the shell (sidebar, pages, panels) is not re-rendered.
         let shell_weak = cx.entity().downgrade();
         let player_area = cx.new(|cx| PlayerArea::new(window, cx, playback.clone(), shell_weak));
+        let player_height = cx
+            .try_global::<crate::services::config::LoadedClientConfig>()
+            .map(|config| config.config.player_height)
+            .unwrap_or(theme::PLAYER_BAR_HEIGHT)
+            .clamp(
+                crate::services::config::MIN_PLAYER_HEIGHT,
+                crate::services::config::MAX_PLAYER_HEIGHT,
+            );
 
         let shell = Self {
             playback,
@@ -243,6 +254,8 @@ impl Shell {
             volume_sync: 1.,
             progress_sync: 0.,
             seek_task: None,
+            player_height,
+            player_resize: None,
             mini_window: None,
             main_bounds: window.window_bounds(),
             windowed_bounds: window.bounds(),
@@ -540,6 +553,38 @@ impl Shell {
         cx.notify();
     }
 
+    /// Updates the live player height and mirrors it into the global config so
+    /// the themed player entity (which reads the config) re-renders too.
+    fn set_player_height(&mut self, height: f32, cx: &mut Context<Self>) {
+        let height = height
+            .clamp(
+                crate::services::config::MIN_PLAYER_HEIGHT,
+                crate::services::config::MAX_PLAYER_HEIGHT,
+            )
+            .round();
+        if (height - self.player_height).abs() < 0.25 {
+            return;
+        }
+        self.player_height = height;
+        if cx.has_global::<crate::services::config::LoadedClientConfig>() {
+            cx.global_mut::<crate::services::config::LoadedClientConfig>()
+                .config
+                .player_height = height;
+        }
+        self.player_area.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    fn save_player_height(&self, cx: &mut Context<Self>) {
+        if !cx.has_global::<crate::services::config::LoadedClientConfig>() {
+            return;
+        }
+        let config = cx.global::<crate::services::config::LoadedClientConfig>();
+        if let Err(error) = config.save_player_height(self.player_height) {
+            log::warn!("unable to save the player height: {error:#}");
+        }
+    }
+
     pub(crate) fn enter_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(handle) = self.mini_window {
             if handle
@@ -572,7 +617,7 @@ impl Shell {
         }
     }
 
-    fn render_volume_popover(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_volume_popover(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.dtk_palette().clone();
         let snapshot = self.playback.read(cx).snapshot.clone();
         let percent = (snapshot.volume.clamp(0., 1.) * 100.).round() as i32;
@@ -584,18 +629,9 @@ impl Shell {
         };
         let hover = theme::hover_background(&p);
         let dismiss = cx.entity().downgrade();
-        let themed = cx
-            .try_global::<crate::services::config::LoadedClientConfig>()
-            .is_some_and(|config| config.config.player_theme.is_themed());
-        let compact = window.bounds().size.width.as_f32() < 950.;
-        let (popover_right, popover_bottom) = if themed {
-            (
-                if compact { 33. } else { 183. },
-                crate::ui::player_theme::STAGE_HEIGHT + 10.,
-            )
-        } else {
-            (25., theme::PLAYER_BAR_HEIGHT + 10.)
-        };
+        // Both player styles use the same bar height now, so the popover anchor
+        // is shared.
+        let (popover_right, popover_bottom) = (25., self.player_height + 10.);
         div()
             .id("romus-volume-layer")
             .absolute()
@@ -1558,10 +1594,13 @@ impl Shell {
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
+            .justify_start()
+            .pt(px(crate::ui::player_theme::player_content_top(
+                self.player_height,
+            )))
             .gap(px(2.))
-            .child(transport)
-            .child(progress_row);
+            .child(progress_row)
+            .child(transport);
 
         // Right: panels, volume, more.
         let queue_action = {
@@ -1707,19 +1746,35 @@ impl Shell {
             );
 
         div()
-            .h(px(theme::PLAYER_BAR_HEIGHT))
+            .h(px(self.player_height))
             .flex_shrink_0()
             .w_full()
-            .border_t_1()
-            .border_color(theme::separator(&p))
+            .relative()
             .bg(p.window().to_hsla())
-            .px(px(18.))
-            .flex()
-            .items_center()
-            .gap(px(16.))
-            .child(left)
-            .child(center)
-            .child(right)
+            .child(
+                // Inner rounded frame shared by the classic layout; themed
+                // layouts paint an equivalent frame in their stage art.
+                div()
+                    .absolute()
+                    .top(px(6.))
+                    .bottom(px(6.))
+                    .left(px(10.))
+                    .right(px(10.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(theme::separator(&p)),
+            )
+            .child(
+                div()
+                    .size_full()
+                    .px(px(18.))
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(left)
+                    .child(center)
+                    .child(right),
+            )
             .into_any_element()
     }
 
@@ -2060,6 +2115,45 @@ impl Render for Shell {
         } else {
             self.render_player_bar(window, cx)
         };
+        let resize_grip = div()
+            .absolute()
+            .top(px(1.))
+            .left(px(0.))
+            .right(px(0.))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(44.))
+                    .h(px(2.))
+                    .rounded(px(1.))
+                    .bg(theme::separator(&p)),
+            );
+        let resize_handle = div()
+            .id("player-resize")
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .right(px(0.))
+            .h(px(6.))
+            .cursor_ns_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|shell, event: &MouseDownEvent, _, cx| {
+                    shell.player_resize =
+                        Some((f32::from(event.position.y), shell.player_height));
+                    shell
+                        .player_area
+                        .update(cx, |area, _| area.set_resizing(true));
+                    cx.stop_propagation();
+                }),
+            )
+            .child(resize_grip);
+        let player = div()
+            .relative()
+            .flex_shrink_0()
+            .child(player)
+            .child(resize_handle);
         let content = self.content.clone();
         let queue = self.render_queue_panel(cx);
         let lyrics = self.render_lyrics_panel(cx);
@@ -2108,6 +2202,36 @@ impl Render for Shell {
                     }
                 },
             ))
+            // The resize handle only receives mouse-down; movement and release
+            // are tracked on the root so dragging keeps working over the page.
+            .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, _, cx| {
+                if let Some((start_y, start_height)) = shell.player_resize {
+                    let y = f32::from(event.position.y);
+                    shell.set_player_height(start_height + start_y - y, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|shell, _: &MouseUpEvent, _, cx| {
+                    if shell.player_resize.take().is_some() {
+                        shell
+                            .player_area
+                            .update(cx, |area, _| area.set_resizing(false));
+                        shell.save_player_height(cx);
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|shell, _: &MouseUpEvent, _, cx| {
+                    if shell.player_resize.take().is_some() {
+                        shell
+                            .player_area
+                            .update(cx, |area, _| area.set_resizing(false));
+                        shell.save_player_height(cx);
+                    }
+                }),
+            )
             .child(titlebar)
             .child(body)
             .child(feedback::layer(cx));

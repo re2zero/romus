@@ -59,6 +59,9 @@ pub struct PlayerArea {
     visual: Rc<RefCell<ProgressVisual>>,
     progress_bounds: Rc<Cell<Bounds<Pixels>>>,
     hover_ratio: Rc<Cell<f32>>,
+    /// True while the shell drags the player's top edge; suppress seek/hover
+    /// handling so the resize gesture cannot scrub the track.
+    resizing: bool,
 }
 
 impl PlayerArea {
@@ -113,10 +116,18 @@ impl PlayerArea {
             visual: Rc::new(RefCell::new(ProgressVisual::default())),
             progress_bounds: Rc::new(Cell::new(Bounds::default())),
             hover_ratio: Rc::new(Cell::new(-1.)),
+            resizing: false,
         }
     }
 
+    pub(crate) fn set_resizing(&mut self, resizing: bool) {
+        self.resizing = resizing;
+    }
+
     fn seek_at(&self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.resizing {
+            return;
+        }
         let bounds = self.progress_bounds.get();
         let width = bounds.size.width.as_f32();
         if width <= 1. {
@@ -156,10 +167,15 @@ impl PlayerArea {
 
 impl Render for PlayerArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme_mode = cx
+        let (theme_mode, player_height) = cx
             .try_global::<crate::services::config::LoadedClientConfig>()
-            .map(|config| config.config.player_theme)
-            .unwrap_or_default();
+            .map(|config| {
+                (
+                    config.config.player_theme,
+                    config.config.player_height,
+                )
+            })
+            .unwrap_or((PlayerTheme::default(), STAGE_HEIGHT));
         if !theme_mode.is_themed() {
             return div().into_any_element();
         }
@@ -228,7 +244,7 @@ impl Render for PlayerArea {
         let playback = self.playback.clone();
         let shell = self.shell.clone();
 
-        let cover_size = if compact { 108. } else { art_size(theme_mode) };
+        let cover_size = if compact { 48. } else { 56. };
         let art = render_art(theme_mode, artwork.as_ref(), cover_size, &p, &style);
 
         let eyebrow_color = style.muted;
@@ -261,11 +277,11 @@ impl Render for PlayerArea {
             });
 
         let title_size = match theme_mode {
-            PlayerTheme::Ink => 25.,
-            PlayerTheme::Cyber => 21.,
-            PlayerTheme::Dj => 23.,
-            PlayerTheme::Vapor => 23.,
-            PlayerTheme::Classic => 20.,
+            PlayerTheme::Ink => 18.,
+            PlayerTheme::Cyber => 16.,
+            PlayerTheme::Dj => 17.,
+            PlayerTheme::Vapor => 17.,
+            PlayerTheme::Classic => 14.,
         };
         let title_color: Rgba = style.title;
         let like_button = themed_icon_button(
@@ -334,58 +350,7 @@ impl Render for PlayerArea {
                     .text_color(title_color.hsla())
                     .child(title),
             )
-            .when(trial, |row| row.child(widgets::badge(strings::trial(), &p)))
-            .child(like_button)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(themed_icon_button(
-                        "themed-mini",
-                        IconName::PictureInPicture2,
-                        false,
-                        theme_mode,
-                        style,
-                        26.,
-                        13.,
-                        mini_action,
-                    ))
-                    .child(themed_icon_button(
-                        "themed-queue",
-                        IconName::ListMusic,
-                        false,
-                        theme_mode,
-                        style,
-                        26.,
-                        13.,
-                        queue_action,
-                    ))
-                    .child(themed_icon_button(
-                        "themed-lyrics",
-                        IconName::MicVocal,
-                        false,
-                        theme_mode,
-                        style,
-                        26.,
-                        13.,
-                        lyrics_action,
-                    ))
-                    .child(themed_icon_button(
-                        "themed-volume",
-                        if snapshot.muted || snapshot.volume <= 0.001 {
-                            IconName::VolumeX
-                        } else {
-                            IconName::Volume2
-                        },
-                        false,
-                        theme_mode,
-                        style,
-                        26.,
-                        13.,
-                        volume_action,
-                    )),
-            );
+            .when(trial, |row| row.child(widgets::badge(strings::trial(), &p)));
 
         let artist_row = div()
             .text_size(px(if matches!(theme_mode, PlayerTheme::Ink) {
@@ -431,8 +396,9 @@ impl Render for PlayerArea {
         let progress_surface = div()
             .id("themed-progress")
             .relative()
+            .flex_1()
+            .min_w_0()
             .h(px(PROGRESS_HEIGHT))
-            .w_full()
             .overflow_hidden()
             .cursor_pointer()
             .on_mouse_down(
@@ -443,6 +409,9 @@ impl Render for PlayerArea {
                 }),
             )
             .on_mouse_move(cx.listener(|area, event: &MouseMoveEvent, window, cx| {
+                if area.resizing {
+                    return;
+                }
                 if event.dragging() {
                     area.seek_at(event.position, window, cx);
                 } else {
@@ -464,22 +433,26 @@ impl Render for PlayerArea {
             }))
             .child(progress_canvas);
 
-        let time_row = div()
+        let progress_row = div()
+            .w_full()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(6.))
             .text_size(px(9.))
             .font_family(mono)
             .text_color(style.muted.hsla())
             .child(
                 div()
                     .w(px(36.))
+                    .flex_none()
+                    .text_align(gpui_kit::TextAlign::Right)
                     .child(theme::format_duration(shown_position)),
             )
-            .child(div().flex_1())
+            .child(progress_surface)
             .child(
                 div()
                     .w(px(36.))
+                    .flex_none()
                     .text_align(gpui_kit::TextAlign::Right)
                     .child(theme::format_duration(duration.unwrap_or_default())),
             );
@@ -577,42 +550,99 @@ impl Render for PlayerArea {
             .flex()
             .items_center()
             .justify_center()
-            .when(matches!(theme_mode, PlayerTheme::Dj), |row| {
-                row.justify_start()
-            })
             .child(transport);
 
-        let middle = div()
+        let metadata = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .child(eyebrow)
+            .child(title_row)
+            .child(artist_row);
+
+        let left = div()
+            .w(px(260.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(art)
+            .child(metadata)
+            .child(like_button);
+
+        let center = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .justify_center()
-            .gap(px(1.))
-            .child(eyebrow)
-            .child(title_row)
-            .child(artist_row)
-            .child(div().h(px(4.)))
-            .child(progress_surface)
-            .child(time_row)
-            .child(div().h(px(2.)))
+            .justify_start()
+            .pt(px(player_theme::player_content_top(player_height)))
+            .gap(px(2.))
+            .child(progress_row)
             .child(transport_row);
 
-        let extras: AnyElement = match theme_mode {
-            PlayerTheme::Ink => ink_extras(&style).into_any_element(),
-            PlayerTheme::Cyber => cyber_extras(time, playing, &style).into_any_element(),
-            PlayerTheme::Dj => dj_extras(time, playing, &style).into_any_element(),
-            PlayerTheme::Vapor => vapor_extras(time, playing, &style).into_any_element(),
-            PlayerTheme::Classic => div().into_any_element(),
-        };
+        let extras = channel_meters(theme_mode, time, playing, player_height, &style);
 
-        let hud = match theme_mode {
-            PlayerTheme::Cyber => Some(("SYS // 04", style.accent)),
-            PlayerTheme::Dj => Some(("DJ ROMUS // LIVE", style.accent)),
-            PlayerTheme::Vapor => Some(("VHS // SP", style.accent)),
-            _ => None,
-        };
+        let utilities = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(themed_icon_button(
+                "themed-mini",
+                IconName::PictureInPicture2,
+                false,
+                theme_mode,
+                style,
+                26.,
+                13.,
+                mini_action,
+            ))
+            .child(themed_icon_button(
+                "themed-queue",
+                IconName::ListMusic,
+                false,
+                theme_mode,
+                style,
+                26.,
+                13.,
+                queue_action,
+            ))
+            .child(themed_icon_button(
+                "themed-lyrics",
+                IconName::MicVocal,
+                false,
+                theme_mode,
+                style,
+                26.,
+                13.,
+                lyrics_action,
+            ))
+            .child(themed_icon_button(
+                "themed-volume",
+                if snapshot.muted || snapshot.volume <= 0.001 {
+                    IconName::VolumeX
+                } else {
+                    IconName::Volume2
+                },
+                false,
+                theme_mode,
+                style,
+                26.,
+                13.,
+                volume_action,
+            ));
+
+        let right = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(10.))
+            .child(extras)
+            .child(utilities);
 
         let canvas = {
             let started = self.started;
@@ -638,7 +668,7 @@ impl Render for PlayerArea {
         let root = div()
             .relative()
             .w_full()
-            .h(px(STAGE_HEIGHT))
+            .h(px(player_height))
             .flex_shrink_0()
             .overflow_hidden()
             .font_family(font)
@@ -650,42 +680,18 @@ impl Render for PlayerArea {
                     .size_full()
                     .flex()
                     .items_center()
-                    .gap(px(if compact { 16. } else { 22. }))
-                    .px(px(if compact { 20. } else { 26. }))
-                    .pt(px(22.))
-                    .pb(px(10.))
-                    .child(art)
-                    .child(middle)
-                    .when(!compact, |row| row.child(extras)),
-            )
-            .when_some(hud, |stage, (label, color)| {
-                stage.child(
-                    div()
-                        .absolute()
-                        .left(px(26.))
-                        .top(px(13.))
-                        .text_size(px(7.5))
-                        .font_family(mono)
-                        .text_color(color.hsla())
-                        .child(label),
-                )
-            });
+                    .gap(px(16.))
+                    .px(px(18.))
+                    .child(left)
+                    .child(center)
+                    .child(right),
+            );
 
         if window.is_window_active() && !reduce_motion {
             window.request_animation_frame();
         }
 
         root.into_any_element()
-    }
-}
-
-fn art_size(theme: PlayerTheme) -> f32 {
-    match theme {
-        PlayerTheme::Ink => 126.,
-        PlayerTheme::Cyber => 124.,
-        PlayerTheme::Dj => 152.,
-        PlayerTheme::Vapor => 122.,
-        PlayerTheme::Classic => 108.,
     }
 }
 
@@ -1030,425 +1036,95 @@ fn vapor_art(artwork: Option<&Arc<Image>>, size: f32, p: &Palette, style: &Style
         .into_any_element()
 }
 
-fn ink_extras(style: &Style) -> Div {
-    div()
-        .w(px(150.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_end()
-        .gap(px(16.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap(px(2.))
-                .font_family("Noto Serif CJK SC")
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(style.text.hsla())
-                        .child("雨打芭蕉"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(style.text.hsla())
-                        .child("一任阶前"),
-                )
-                .child(
-                    div()
-                        .text_size(px(9.))
-                        .text_color(
-                            Rgba {
-                                a: 0.7,
-                                ..style.muted
-                            }
-                            .hsla(),
-                        )
-                        .child("点滴到天明"),
-                ),
-        )
-        .child(
-            div()
-                .size(px(44.))
-                .border_2()
-                .border_color(style.accent.hsla())
-                .rounded(px(4.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family("Noto Serif CJK SC")
-                .text_size(px(13.))
-                .text_color(style.accent.hsla())
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .line_height(px(15.))
-                        .child("听")
-                        .child("雨"),
-                ),
-        )
-}
-
-fn cyber_extras(time: f32, playing: bool, style: &Style) -> Div {
-    let cyan = style.accent;
-    let dim = Rgba { a: 0.22, ..cyan };
-    let label = Rgba { a: 0.55, ..cyan };
-    div()
-        .w(px(150.))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .items_end()
-        .justify_center()
-        .gap(px(9.))
-        .child(
-            div()
-                .flex()
-                .items_end()
-                .gap(px(8.))
-                .child(meter(
-                    "BASS",
-                    player_theme::level(2, time, playing),
-                    cyan,
-                    dim,
-                    label,
-                ))
-                .child(meter(
-                    "LOW",
-                    player_theme::level(6, time, playing),
-                    cyan,
-                    dim,
-                    label,
-                ))
-                .child(meter(
-                    "MID",
-                    player_theme::level(11, time, playing),
-                    style.accent2,
-                    dim,
-                    label,
-                ))
-                .child(meter(
-                    "HIGH",
-                    player_theme::level(16, time, playing),
-                    style.accent2,
-                    dim,
-                    label,
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap(px(1.))
-                .text_size(px(7.5))
-                .font_family(player_theme::mono_family())
-                .text_color(label.hsla())
-                .child("48.0 kHz · STEREO")
-                .child("NET · ONLINE")
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .size(px(4.5))
-                                .rounded_full()
-                                .bg(player_theme::rgb(0xb6ff3b).hsla()),
-                        )
-                        .child("LINK ACTIVE"),
-                ),
-        )
-}
-
-fn dj_extras(time: f32, playing: bool, style: &Style) -> Div {
-    let amber = style.accent;
-    let dim = Rgba { a: 0.22, ..amber };
-    let label = Rgba { a: 0.6, ..amber };
-    div()
-        .w(px(158.))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .items_end()
-        .justify_center()
-        .gap(px(7.))
-        .child(
-            div()
-                .flex()
-                .items_end()
-                .gap(px(11.))
-                .child(meter(
-                    "LOW",
-                    player_theme::level(3, time, playing),
-                    amber,
-                    dim,
-                    label,
-                ))
-                .child(meter(
-                    "MID",
-                    player_theme::level(9, time, playing),
-                    amber,
-                    dim,
-                    label,
-                ))
-                .child(meter(
-                    "HI",
-                    player_theme::level(15, time, playing),
-                    style.accent2,
-                    dim,
-                    label,
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .child(
-                    div()
-                        .text_size(px(19.))
-                        .font_weight(FontWeight::BOLD)
-                        .font_family(player_theme::mono_family())
-                        .text_color(player_theme::rgb(0xffd7ad).hsla())
-                        .child("124"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .text_size(px(7.))
-                        .font_family(player_theme::mono_family())
-                        .text_color(
-                            Rgba {
-                                a: 0.45,
-                                ..player_theme::rgb(0xffffff)
-                            }
-                            .hsla(),
-                        )
-                        .child("BPM")
-                        .child("DEEP HOUSE"),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(7.5))
-                .font_family(player_theme::mono_family())
-                .text_color(
-                    Rgba {
-                        a: 0.42,
-                        ..player_theme::rgb(0xffffff)
-                    }
-                    .hsla(),
-                )
-                .child("KEY 8A · +3.2%"),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .text_size(px(7.5))
-                .font_family(player_theme::mono_family())
-                .text_color(player_theme::rgb(0xff5b52).hsla())
-                .child(
-                    div()
-                        .size(px(5.))
-                        .rounded_full()
-                        .bg(player_theme::rgb(0xff5b52).hsla()),
-                )
-                .child("ON AIR"),
-        )
-}
-
-fn vapor_extras(time: f32, _playing: bool, style: &Style) -> Div {
-    let chrome = Rgba {
-        r: 1.,
-        g: 0.96,
-        b: 0.92,
-        a: 0.85,
+fn channel_meters(
+    theme: PlayerTheme,
+    time: f32,
+    playing: bool,
+    player_height: f32,
+    style: &Style,
+) -> AnyElement {
+    if matches!(theme, PlayerTheme::Classic) {
+        return div().into_any_element();
+    }
+    let (bottom, top, label_color) = match theme {
+        PlayerTheme::Ink => (style.accent2, style.accent, style.muted),
+        PlayerTheme::Cyber => (style.accent, style.accent2, style.accent),
+        PlayerTheme::Dj => (style.accent, player_theme::rgb(0xff4d3d), style.muted),
+        PlayerTheme::Vapor => (style.accent2, style.accent, style.text),
+        PlayerTheme::Classic => unreachable!(),
     };
-    let tick = time * 1.5;
-    let render_reel = |offset: f32| {
-        let angle = tick + offset;
-        div()
+    let track_h = (player_height - 38.).clamp(34., 68.);
+    let segments = (((track_h - 2.) / 5.).floor() as usize).max(4);
+    let seg_h = ((track_h - 2. - (segments as f32 - 1.)) / segments as f32).max(1.);
+    let meter = |index: usize, label: &'static str| {
+        let level = player_theme::level(index, time, playing);
+        let lit = (level * segments as f32).round() as usize;
+        let mut track = div()
             .relative()
-            .size(px(22.))
-            .rounded_full()
-            .border_2()
-            .border_color(
-                Rgba {
-                    r: 1.,
-                    g: 1.,
-                    b: 1.,
-                    a: 0.55,
-                }
-                .hsla(),
-            )
+            .w(px(10.))
+            .h(px(track_h))
+            .p(px(1.))
+            .border_1()
+            .border_color(Rgba { a: 0.25, ..bottom }.hsla())
             .bg(Rgba {
-                r: 0.16,
-                g: 0.08,
-                b: 0.24,
-                a: 0.55,
+                r: 0.03,
+                g: 0.02,
+                b: 0.05,
+                a: 0.30,
             }
             .hsla())
+            .flex()
+            .flex_col()
+            .gap(px(1.));
+        for segment in 0..segments {
+            let from_bottom = segments - 1 - segment;
+            let lit_segment = from_bottom < lit;
+            let k = from_bottom as f32 / (segments - 1) as f32;
+            let color = mix_rgba(bottom, top, k);
+            track = track.child(
+                div()
+                    .w_full()
+                    .h(px(seg_h))
+                    .rounded(px(0.5))
+                    .bg(Rgba {
+                        a: if lit_segment { 0.96 } else { 0.10 },
+                        ..color
+                    }
+                    .hsla()),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.))
+            .child(track)
             .child(
                 div()
-                    .absolute()
-                    .left(px(8. + angle.cos() * 6.))
-                    .top(px(8. + angle.sin() * 6.))
-                    .size(px(3.))
-                    .rounded_full()
-                    .bg(style.accent.hsla()),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(8. + (angle + 2.1).cos() * 6.))
-                    .top(px(8. + (angle + 2.1).sin() * 6.))
-                    .size(px(3.))
-                    .rounded_full()
-                    .bg(style.accent2.hsla()),
+                    .text_size(px(7.))
+                    .font_family(player_theme::mono_family())
+                    .text_color(Rgba { a: 0.7, ..label_color }.hsla())
+                    .child(label),
             )
     };
     div()
-        .w(px(150.))
         .flex_none()
         .flex()
-        .flex_col()
-        .items_end()
-        .justify_center()
-        .gap(px(5.))
-        .child(
-            div()
-                .relative()
-                .w(px(108.))
-                .h(px(60.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(
-                    Rgba {
-                        r: 1.,
-                        g: 1.,
-                        b: 1.,
-                        a: 0.32,
-                    }
-                    .hsla(),
-                )
-                .bg(Rgba {
-                    r: 1.,
-                    g: 1.,
-                    b: 1.,
-                    a: 0.10,
-                }
-                .hsla())
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(20.))
-                .child(render_reel(0.))
-                .child(render_reel(2.8))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(9.))
-                        .top(px(7.))
-                        .right(px(9.))
-                        .h(px(1.))
-                        .bg(Rgba {
-                            r: 1.,
-                            g: 1.,
-                            b: 1.,
-                            a: 0.3,
-                        }
-                        .hsla()),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(8.))
-                        .bottom(px(5.))
-                        .text_size(px(6.5))
-                        .font_family(player_theme::mono_family())
-                        .text_color(
-                            Rgba {
-                                r: 1.,
-                                g: 1.,
-                                b: 1.,
-                                a: 0.6,
-                            }
-                            .hsla(),
-                        )
-                        .child("ROMUS · C90"),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(7.5))
-                .font_family(player_theme::mono_family())
-                .text_color(chrome.hsla())
-                .child("STEREO · TYPE II"),
-        )
-        .child(
-            div()
-                .text_size(px(7.))
-                .font_family(player_theme::mono_family())
-                .text_color(Rgba { a: 0.55, ..chrome }.hsla())
-                .child("SP 48kHz · 00:00"),
-        )
-        .child(
-            div()
-                .text_size(px(7.5))
-                .font_family(player_theme::mono_family())
-                .text_color(style.accent.hsla())
-                .child("PLAY ▶"),
-        )
+        .items_center()
+        .gap(px(8.))
+        .child(meter(3, "L"))
+        .child(meter(9, "R"))
+        .into_any_element()
 }
 
-fn meter(label: &'static str, value: f32, fill: Rgba, border: Rgba, label_color: Rgba) -> Div {
-    let height = 56.;
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(4.))
-        .child(
-            div()
-                .text_size(px(6.5))
-                .font_family(player_theme::mono_family())
-                .text_color(label_color.hsla())
-                .child(label),
-        )
-        .child(
-            div()
-                .relative()
-                .w(px(9.))
-                .h(px(height))
-                .border_1()
-                .border_color(border.hsla())
-                .bg(Rgba {
-                    r: 0.02,
-                    g: 0.03,
-                    b: 0.06,
-                    a: 0.22,
-                }
-                .hsla())
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(0.))
-                        .right(px(0.))
-                        .bottom(px(0.))
-                        .h(px((value.clamp(0., 1.) * (height - 2.)).max(2.)))
-                        .bg(fill.hsla()),
-                ),
-        )
+fn mix_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0., 1.);
+    Rgba {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

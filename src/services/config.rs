@@ -11,6 +11,18 @@ use crate::services::online::Quality;
 
 const DEFAULT_CONFIG: &str = include_str!("../../config.toml.example");
 
+/// Default height of the bottom player area, 20px taller than the original
+/// 88px bar.
+pub const DEFAULT_PLAYER_HEIGHT: f32 = 108.0;
+
+/// Player height bounds shared by the config and the drag handle.
+pub const MIN_PLAYER_HEIGHT: f32 = 88.0;
+pub const MAX_PLAYER_HEIGHT: f32 = 260.0;
+
+fn default_player_height() -> f32 {
+    DEFAULT_PLAYER_HEIGHT
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClientConfig {
@@ -18,6 +30,9 @@ pub struct ClientConfig {
     pub theme: ThemePreference,
     /// Visual style of the main and floating player areas.
     pub player_theme: PlayerTheme,
+    /// Height of the bottom player area in logical pixels.
+    #[serde(default = "default_player_height")]
+    pub player_height: f32,
     pub online: OnlineConfig,
     pub playback: PlaybackConfig,
     pub window: WindowConfig,
@@ -268,6 +283,19 @@ impl LoadedClientConfig {
             .with_context(|| format!("failed to save client config {}", self.path.display()))
     }
 
+    /// Persists the dragged player-area height without rewriting the rest of
+    /// the file.
+    pub fn save_player_height(&self, height: f32) -> Result<()> {
+        let contents = fs::read_to_string(&self.path)
+            .with_context(|| format!("failed to read client config {}", self.path.display()))?;
+        let mut document = contents
+            .parse::<toml_edit::DocumentMut>()
+            .with_context(|| format!("invalid client config {}", self.path.display()))?;
+        document["player_height"] = toml_edit::value(f64::from(height.round()));
+        crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
+            .with_context(|| format!("failed to save client config {}", self.path.display()))
+    }
+
     /// Persists the online-music preferences, creating the `[online]` table in
     /// configs written before the section existed.
     pub fn save_online_preferences(&self, hide_unplayable_vip: bool) -> Result<()> {
@@ -454,6 +482,13 @@ impl ClientConfig {
         if !(0.0..=1.0).contains(&self.mini_player.opacity) {
             bail!("mini_player.opacity must be between 0 and 1");
         }
+        if !self.player_height.is_finite()
+            || !(MIN_PLAYER_HEIGHT..=MAX_PLAYER_HEIGHT).contains(&self.player_height)
+        {
+            bail!(
+                "player_height must be between {MIN_PLAYER_HEIGHT} and {MAX_PLAYER_HEIGHT}"
+            );
+        }
         if let Some(width) = self.window.width
             && (!width.is_finite() || width <= 0.0)
         {
@@ -500,4 +535,25 @@ fn expand_home(path: &Path) -> Result<PathBuf> {
     }
     let home = dirs::home_dir().context("unable to determine the user's home directory")?;
     Ok(home.join(components.as_path()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_player_height_uses_default() {
+        // Configs written before the resizable bar must keep loading.
+        let config: ClientConfig = toml::from_str("language = \"auto\"\n").unwrap();
+        assert_eq!(config.player_height, DEFAULT_PLAYER_HEIGHT);
+    }
+
+    #[test]
+    fn player_height_is_validated() {
+        let mut config: ClientConfig = toml::from_str(DEFAULT_CONFIG).unwrap();
+        config.player_height = 80.0;
+        assert!(config.validate().is_err());
+        config.player_height = 260.0;
+        assert!(config.validate().is_ok());
+    }
 }

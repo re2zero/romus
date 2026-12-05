@@ -8,7 +8,9 @@ use dtk_gpui::theme::{ActiveDtkTheme, ColorType, DtkColor, Palette};
 use gpui_kit::{App, Hsla};
 
 pub const SIDEBAR_WIDTH: f32 = 216.;
-pub const PLAYER_BAR_HEIGHT: f32 = 88.;
+/// Default height of the bottom player area. The user can drag the area's top
+/// edge; the live value lives in `ClientConfig::player_height`.
+pub const PLAYER_BAR_HEIGHT: f32 = crate::services::config::DEFAULT_PLAYER_HEIGHT;
 pub const PAGE_PAD: f32 = 24.;
 pub const PANEL_WIDTH: f32 = 320.;
 pub const CONTENT_MAX_WIDTH: f32 = 1180.;

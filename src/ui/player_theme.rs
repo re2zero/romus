@@ -12,11 +12,25 @@ use gpui_kit::{
 
 use crate::services::config::PlayerTheme;
 
-/// Height of the themed player area in the main window.
-pub const STAGE_HEIGHT: f32 = 216.;
+/// Fallback height of the themed player area. The live height comes from
+/// `ClientConfig::player_height` so the bar can be resized.
+pub const STAGE_HEIGHT: f32 = crate::services::config::DEFAULT_PLAYER_HEIGHT;
 
-/// Height of the themed progress painting inside the main player area.
-pub const PROGRESS_HEIGHT: f32 = 50.;
+/// Height of the custom progress canvas in the themed player.
+pub const PROGRESS_HEIGHT: f32 = 26.;
+
+/// Top offset of the progress/transport stack. The stack is centred, then
+/// nudged down by this amount; 6px lower than a plain centre per the design.
+pub const PLAYER_CONTENT_NUDGE: f32 = 6.0;
+
+/// Height of the progress + transport stack (26px progress + 2px gap + 38px
+/// play button). Used to position the stack when the bar is resized.
+pub fn player_content_top(height: f32) -> f32 {
+    let centred = (height - 66.0) * 0.5 + PLAYER_CONTENT_NUDGE;
+    // Keep the stack inside the painted inner frame (10px bottom inset) when
+    // the bar is dragged down to its minimum.
+    centred.clamp(0.0, (height - 76.0).max(0.0))
+}
 
 /// Logical mini-player size. Mirrors `mini_player::MINI_HEIGHT`.
 pub const MINI_HEIGHT: f32 = 112.;
@@ -2033,7 +2047,7 @@ fn paint_cyber_progress(
     for (index, bar) in bars.iter().enumerate() {
         let x = ox + (index as f32 + 0.5) * pitch;
         let played = x <= play_x;
-        let mut bar_height = 3. + bar * (h - 22.);
+        let mut bar_height = 1.5 + bar * (h * 0.28);
         let mut glitch_offset = 0.;
         if played && (time * 7.3 + index as f32 * 2.1).sin() > 0.965 {
             glitch_offset = if (time * 31. + index as f32).sin() > 0. {
@@ -2960,6 +2974,55 @@ pub fn paint_mini_progress(
             );
         }
         PlayerTheme::Dj => {
+            let count = ((w / 7.) as usize).max(10);
+            let energy = visual.energy;
+            let bars = visual.bars_for(count);
+            for (index, bar) in bars.iter_mut().enumerate() {
+                let x = ox + (index as f32 + 0.5) * (w / count as f32);
+                let value = spectrum(index, time);
+                let played = x <= play_x;
+                let target = if played {
+                    ((0.12 + 0.88 * value) * energy).clamp(0.05, 1.)
+                } else {
+                    0.06 + 0.14 * value
+                };
+                *bar = lerp(*bar, target, 1. - 0.06_f32.powf(dt));
+                let bar_height = 2. + *bar * (h - 7.);
+                let color = if played {
+                    mix(
+                        rgb(0xff8a1f),
+                        rgb(0xff4d6d),
+                        ((x - ox) / (play_x - ox).max(1.)).clamp(0., 1.),
+                    )
+                } else {
+                    Rgba {
+                        r: 1.,
+                        g: 0.54,
+                        b: 0.12,
+                        a: 0.16,
+                    }
+                };
+                if played {
+                    fill_rect(
+                        window,
+                        x - 2.5,
+                        rail_y - bar_height - 1.,
+                        5.,
+                        bar_height + 1.,
+                        2.5,
+                        Rgba { a: 0.12, ..color },
+                    );
+                }
+                fill_rect(
+                    window,
+                    x - 1.5,
+                    rail_y - bar_height,
+                    3.,
+                    bar_height,
+                    1.5,
+                    color,
+                );
+            }
             fill_rect(
                 window,
                 ox,
@@ -3001,6 +3064,55 @@ pub fn paint_mini_progress(
             fill_circle(window, play_x, rail_y, 1.4, rgb(0xff8a1f));
         }
         PlayerTheme::Vapor => {
+            let count = ((w / 7.) as usize).max(10);
+            let energy = visual.energy;
+            let bars = visual.bars_for(count);
+            for (index, bar) in bars.iter_mut().enumerate() {
+                let x = ox + (index as f32 + 0.5) * (w / count as f32);
+                let value = spectrum(index, time);
+                let played = x <= play_x;
+                let target = if played {
+                    ((0.10 + 0.90 * value) * energy).clamp(0.05, 1.)
+                } else {
+                    0.05 + 0.12 * value
+                };
+                *bar = lerp(*bar, target, 1. - 0.06_f32.powf(dt));
+                let bar_height = 2. + *bar * (h - 7.);
+                let color = if played {
+                    mix(
+                        rgb(0xff7ad9),
+                        rgb(0x66e0ff),
+                        ((x - ox) / (play_x - ox).max(1.)).clamp(0., 1.),
+                    )
+                } else {
+                    Rgba {
+                        r: 1.,
+                        g: 0.85,
+                        b: 0.95,
+                        a: 0.14,
+                    }
+                };
+                if played {
+                    fill_rect(
+                        window,
+                        x - 2.5,
+                        rail_y - bar_height - 1.,
+                        5.,
+                        bar_height + 1.,
+                        2.5,
+                        Rgba { a: 0.12, ..color },
+                    );
+                }
+                fill_rect(
+                    window,
+                    x - 1.5,
+                    rail_y - bar_height,
+                    3.,
+                    bar_height,
+                    1.5,
+                    color,
+                );
+            }
             fill_rect(
                 window,
                 ox,
