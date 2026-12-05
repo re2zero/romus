@@ -19,6 +19,13 @@ pub const STAGE_HEIGHT: f32 = crate::services::config::DEFAULT_PLAYER_HEIGHT;
 /// Height of the custom progress canvas in the themed player.
 pub const PROGRESS_HEIGHT: f32 = 26.;
 
+/// Shared left/right column widths so the progress and transport controls line
+/// up in every player style.
+pub const PLAYER_LEFT_WIDTH: f32 = 260.;
+pub const PLAYER_RIGHT_WIDTH: f32 = 200.;
+pub const PLAYER_CONTENT_GAP: f32 = 16.;
+pub const PLAYER_EDGE_PADDING: f32 = 18.;
+
 /// Top offset of the progress/transport stack. The stack is centred, then
 /// nudged down by this amount; 6px lower than a plain centre per the design.
 pub const PLAYER_CONTENT_NUDGE: f32 = 6.0;

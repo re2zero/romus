@@ -10,9 +10,9 @@ theme = "auto"
 # 播放区风格："classic" 经典、"ink" 水墨、"cyber" 赛博、"dj" 夜店、"vapor" 蒸汽波。
 player_theme = "cyber"
 
-# Height of the bottom player area in logical pixels (88-260). Drag its top edge to resize.
-# 底部播放区高度（88-260 逻辑像素），可拖动播放区上边缘调整。
-player_height = 108.0
+# Height of the bottom player area in logical pixels (100-160). Drag its top edge to resize.
+# 底部播放区高度（100-160 逻辑像素），可拖动播放区上边缘调整。
+player_height = 110.0
 
 [online]
 # Hide NetEase tracks that need a membership the current account does not have.

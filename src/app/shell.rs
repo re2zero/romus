@@ -1,6 +1,6 @@
 //! Main window layout: DTK title bar, sidebar, page area, player bar.
 
-use std::{collections::HashSet, rc::Rc, time::Duration};
+use std::{cell::Cell, collections::HashSet, rc::Rc, time::Duration};
 
 use dtk_gpui::theme::{ActiveDtkTheme, DtkTheme, DtkThemeFontExt};
 use dtk_gpui::widgets::{
@@ -12,9 +12,10 @@ use dtk_gpui::widgets::{
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render,
-    SharedString, Stateful, Styled, Task, Window, WindowBounds, div, prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context,
+    Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    Pixels, Render, Rgba, SharedString, Stateful, Styled, Task, Window, WindowBounds, div,
+    prelude::*, px,
 };
 
 use crate::{
@@ -71,6 +72,8 @@ pub struct Shell {
     /// Bottom player height, adjustable by dragging the top edge.
     player_height: f32,
     player_resize: Option<(f32, f32)>,
+    /// Persistent animation clock for the classic L/R meters.
+    classic_vu_clock: Rc<Cell<f32>>,
     mini_window: Option<AnyWindowHandle>,
     main_bounds: WindowBounds,
     windowed_bounds: Bounds<Pixels>,
@@ -200,6 +203,10 @@ impl Shell {
         .detach();
         cx.observe(&playlists, |_, _, cx| cx.notify()).detach();
         cx.observe(&content, |_, _, cx| cx.notify()).detach();
+        // The classic VU meters use a repeating element animation; stop
+        // scheduling frames when the window is not active.
+        cx.observe_window_activation(window, |_, _, cx| cx.notify())
+            .detach();
 
         let service = online::shared();
         if let Some(config) = cx.try_global::<crate::services::config::LoadedClientConfig>() {
@@ -256,6 +263,7 @@ impl Shell {
             seek_task: None,
             player_height,
             player_resize: None,
+            classic_vu_clock: Rc::new(Cell::new(0.)),
             mini_window: None,
             main_bounds: window.window_bounds(),
             windowed_bounds: window.bounds(),
@@ -1355,19 +1363,14 @@ impl Shell {
             IconName::Volume2
         };
 
-        let sidebar_width = if self.sidebar_visible {
-            theme::SIDEBAR_WIDTH
-        } else {
-            0.
-        };
-        let panel_width = if self.panel != Panel::None {
-            theme::PANEL_WIDTH
-        } else {
-            0.
-        };
         let window_width = window.bounds().size.width.as_f32();
-        let slider_length =
-            (window_width - sidebar_width - panel_width - 640.).clamp(180., 620.) as f64;
+        let center_width = (window_width
+            - crate::ui::player_theme::PLAYER_EDGE_PADDING * 2.
+            - crate::ui::player_theme::PLAYER_CONTENT_GAP * 2.
+            - crate::ui::player_theme::PLAYER_LEFT_WIDTH
+            - crate::ui::player_theme::PLAYER_RIGHT_WIDTH)
+            .max(160.);
+        let slider_length = (center_width - 36. * 2. - 6. * 2.).max(80.) as f64;
 
         let shell = cx.entity().downgrade();
         let playback = self.playback.clone();
@@ -1377,7 +1380,7 @@ impl Shell {
         // Left: cover + metadata + like.
         let like_button = div()
             .id("player-like")
-            .size(px(30.))
+            .size(px(28.))
             .rounded(px(6.))
             .flex()
             .items_center()
@@ -1432,6 +1435,7 @@ impl Shell {
 
         let trial = snapshot.trial;
         let metadata = div()
+            .flex_1()
             .flex()
             .flex_col()
             .min_w_0()
@@ -1477,7 +1481,7 @@ impl Shell {
             );
 
         let left = div()
-            .w(px(260.))
+            .w(px(crate::ui::player_theme::PLAYER_LEFT_WIDTH))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -1519,6 +1523,7 @@ impl Shell {
         };
 
         let transport = div()
+            .w_full()
             .flex()
             .items_center()
             .justify_center()
@@ -1544,7 +1549,7 @@ impl Shell {
                 } else {
                     IconName::Play
                 },
-                40.,
+                38.,
                 &p,
                 move |_, _, cx| toggle_action(cx),
             ))
@@ -1564,12 +1569,15 @@ impl Shell {
             ));
 
         let progress_row = div()
+            .w_full()
+            .h(px(crate::ui::player_theme::PROGRESS_HEIGHT))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(6.))
             .child(
                 div()
-                    .w(px(44.))
+                    .w(px(36.))
+                    .flex_none()
                     .text_size(px(11.))
                     .text_color(theme::muted(&p))
                     .text_align(gpui_kit::TextAlign::Right)
@@ -1582,7 +1590,8 @@ impl Shell {
             )
             .child(
                 div()
-                    .w(px(44.))
+                    .w(px(36.))
+                    .flex_none()
                     .text_size(px(11.))
                     .text_color(theme::muted(&p))
                     .child(duration_label),
@@ -1616,45 +1625,6 @@ impl Shell {
             })
         };
 
-        let more_action = {
-            let shell = shell.clone();
-            move |event: &gpui_kit::MouseDownEvent, _: &mut Window, cx: &mut App| {
-                let position = event.position;
-                let shell = shell.clone();
-                let shell_for_now_playing = shell.clone();
-                let shell_for_queue = shell.clone();
-                let shell_for_lyrics = shell.clone();
-                menu::open(
-                    position,
-                    vec![
-                        menu::MenuItem::new(tr("Now playing", "播放详情"))
-                            .icon(IconName::Disc3)
-                            .on_select(move |_, cx| {
-                                let _ = shell_for_now_playing.update(cx, |shell, cx| {
-                                    shell
-                                        .content
-                                        .update(cx, |content, cx| content.show_playing(true, cx));
-                                    cx.notify();
-                                });
-                            }),
-                        menu::MenuItem::new(tr("Play queue", "播放队列"))
-                            .icon(IconName::ListMusic)
-                            .on_select(move |_, cx| {
-                                let _ = shell_for_queue
-                                    .update(cx, |shell, cx| shell.toggle_panel(Panel::Queue, cx));
-                            }),
-                        menu::MenuItem::new(tr("Lyrics", "歌词"))
-                            .icon(IconName::MicVocal)
-                            .on_select(move |_, cx| {
-                                let _ = shell_for_lyrics
-                                    .update(cx, |shell, cx| shell.toggle_panel(Panel::Lyrics, cx));
-                            }),
-                    ],
-                    cx,
-                );
-            }
-        };
-
         let volume_button = {
             let muted = snapshot.muted;
             let accent = theme::accent(&p);
@@ -1685,13 +1655,64 @@ impl Shell {
                 ))
         };
 
+        let vu_bottom = Rgba::from(theme::accent(&p));
+        let vu_top = Rgba {
+            r: vu_bottom.r + (1. - vu_bottom.r) * 0.45,
+            g: vu_bottom.g + (1. - vu_bottom.g) * 0.45,
+            b: vu_bottom.b + (1. - vu_bottom.b) * 0.45,
+            a: 1.,
+        };
+        let vu_label = Rgba::from(theme::muted(&p));
+        let vu_height = self.player_height;
+        let vu = if playing && window.is_window_active() && !cx.reduce_motion() {
+            let clock = self.classic_vu_clock.clone();
+            crate::app::player_area::stereo_vu_element(
+                0.,
+                true,
+                vu_height,
+                vu_bottom,
+                vu_top,
+                vu_label,
+                false,
+            )
+            .with_animation(
+                "classic-vu",
+                Animation::new(Duration::from_millis(16)).repeat(),
+                move |_, delta| {
+                    clock.set(clock.get() + delta * 0.016);
+                    crate::app::player_area::stereo_vu_element(
+                        clock.get(),
+                        true,
+                        vu_height,
+                        vu_bottom,
+                        vu_top,
+                        vu_label,
+                        false,
+                    )
+                },
+            )
+            .into_any_element()
+        } else {
+            crate::app::player_area::stereo_vu_element(
+                2.4,
+                playing,
+                vu_height,
+                vu_bottom,
+                vu_top,
+                vu_label,
+                false,
+            )
+            .into_any_element()
+        };
+
         let right = div()
-            .w(px(280.))
+            .w(px(crate::ui::player_theme::PLAYER_RIGHT_WIDTH))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_end()
             .gap(px(4.))
+            .child(vu)
             .child({
                 let hover = theme::hover_background(&p);
                 div()
@@ -1726,24 +1747,7 @@ impl Shell {
                 lyrics_action,
                 &p,
             ))
-            .child(volume_button)
-            .child(
-                div()
-                    .id("player-more")
-                    .size(px(32.))
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(move |button| button.bg(hover))
-                    .on_mouse_down(MouseButton::Left, more_action)
-                    .child(crate::ui::icons::icon(
-                        IconName::EllipsisVertical,
-                        16.,
-                        theme::muted(&p),
-                    )),
-            );
+            .child(volume_button);
 
         div()
             .h(px(self.player_height))
@@ -1767,10 +1771,10 @@ impl Shell {
             .child(
                 div()
                     .size_full()
-                    .px(px(18.))
+                    .px(px(crate::ui::player_theme::PLAYER_EDGE_PADDING))
                     .flex()
                     .items_center()
-                    .gap(px(16.))
+                    .gap(px(crate::ui::player_theme::PLAYER_CONTENT_GAP))
                     .child(left)
                     .child(center)
                     .child(right),

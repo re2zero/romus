@@ -563,7 +563,7 @@ impl Render for PlayerArea {
             .child(artist_row);
 
         let left = div()
-            .w(px(260.))
+            .w(px(player_theme::PLAYER_LEFT_WIDTH))
             .flex_none()
             .flex()
             .items_center()
@@ -636,6 +636,7 @@ impl Render for PlayerArea {
             ));
 
         let right = div()
+            .w(px(player_theme::PLAYER_RIGHT_WIDTH))
             .flex_none()
             .flex()
             .items_center()
@@ -680,8 +681,8 @@ impl Render for PlayerArea {
                     .size_full()
                     .flex()
                     .items_center()
-                    .gap(px(16.))
-                    .px(px(18.))
+                    .gap(px(player_theme::PLAYER_CONTENT_GAP))
+                    .px(px(player_theme::PLAYER_EDGE_PADDING))
                     .child(left)
                     .child(center)
                     .child(right),
@@ -1053,9 +1054,49 @@ fn channel_meters(
         PlayerTheme::Vapor => (style.accent2, style.accent, style.text),
         PlayerTheme::Classic => unreachable!(),
     };
+    stereo_vu_element(
+        time,
+        playing,
+        player_height,
+        bottom,
+        top,
+        label_color,
+        true,
+    )
+    .into_any_element()
+}
+
+/// Two-channel L/R VU meters shared by the themed player and the classic bar.
+///
+/// `dark_track` uses the dark translucent gauge used by the themed stages;
+/// the classic bar passes false to blend with the DTK window background.
+pub(crate) fn stereo_vu_element(
+    time: f32,
+    playing: bool,
+    player_height: f32,
+    bottom: Rgba,
+    top: Rgba,
+    label_color: Rgba,
+    dark_track: bool,
+) -> Div {
     let track_h = (player_height - 38.).clamp(34., 68.);
     let segments = (((track_h - 2.) / 5.).floor() as usize).max(4);
     let seg_h = ((track_h - 2. - (segments as f32 - 1.)) / segments as f32).max(1.);
+    let track_bg = if dark_track {
+        Rgba {
+            r: 0.03,
+            g: 0.02,
+            b: 0.05,
+            a: 0.30,
+        }
+    } else {
+        Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.035,
+        }
+    };
     let meter = |index: usize, label: &'static str| {
         let level = player_theme::level(index, time, playing);
         let lit = (level * segments as f32).round() as usize;
@@ -1066,13 +1107,7 @@ fn channel_meters(
             .p(px(1.))
             .border_1()
             .border_color(Rgba { a: 0.25, ..bottom }.hsla())
-            .bg(Rgba {
-                r: 0.03,
-                g: 0.02,
-                b: 0.05,
-                a: 0.30,
-            }
-            .hsla())
+            .bg(track_bg.hsla())
             .flex()
             .flex_col()
             .gap(px(1.));
@@ -1114,7 +1149,6 @@ fn channel_meters(
         .gap(px(8.))
         .child(meter(3, "L"))
         .child(meter(9, "R"))
-        .into_any_element()
 }
 
 fn mix_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {

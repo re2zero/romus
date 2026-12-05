@@ -11,13 +11,12 @@ use crate::services::online::Quality;
 
 const DEFAULT_CONFIG: &str = include_str!("../../config.toml.example");
 
-/// Default height of the bottom player area, 20px taller than the original
-/// 88px bar.
-pub const DEFAULT_PLAYER_HEIGHT: f32 = 108.0;
+/// Default height of the bottom player area.
+pub const DEFAULT_PLAYER_HEIGHT: f32 = 110.0;
 
 /// Player height bounds shared by the config and the drag handle.
-pub const MIN_PLAYER_HEIGHT: f32 = 88.0;
-pub const MAX_PLAYER_HEIGHT: f32 = 260.0;
+pub const MIN_PLAYER_HEIGHT: f32 = 100.0;
+pub const MAX_PLAYER_HEIGHT: f32 = 160.0;
 
 fn default_player_height() -> f32 {
     DEFAULT_PLAYER_HEIGHT
@@ -228,8 +227,15 @@ impl LoadedClientConfig {
                     .with_context(|| format!("failed to read client config {}", path.display()));
             }
         };
-        let config: ClientConfig = toml::from_str(&contents)
+        let mut config: ClientConfig = toml::from_str(&contents)
             .with_context(|| format!("invalid client config {}", path.display()))?;
+        // Older builds allowed a wider range; clamp instead of refusing to
+        // start when an existing config is outside the new bounds.
+        if config.player_height.is_finite() {
+            config.player_height = config
+                .player_height
+                .clamp(MIN_PLAYER_HEIGHT, MAX_PLAYER_HEIGHT);
+        }
         config.validate()?;
         Ok(Self { path, config })
     }
@@ -551,9 +557,11 @@ mod tests {
     #[test]
     fn player_height_is_validated() {
         let mut config: ClientConfig = toml::from_str(DEFAULT_CONFIG).unwrap();
-        config.player_height = 80.0;
+        config.player_height = 99.0;
         assert!(config.validate().is_err());
-        config.player_height = 260.0;
+        config.player_height = 160.0;
         assert!(config.validate().is_ok());
+        config.player_height = 161.0;
+        assert!(config.validate().is_err());
     }
 }
