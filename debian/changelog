@@ -1,3 +1,15 @@
+romus (0.3.5) unstable; urgency=medium
+
+  * Add four custom-painted player stages (ink, cyber, club and vaporwave)
+    with matching floating mini-player skins and a classic fallback.
+  * Make the bottom player area drag-resizable (100-160px, default 110)
+    with shared metrics, stereo L/R VU meters and per-style progress art.
+  * Add persisted player appearance options: a decorative background
+    toggle and accent colours (blue, cyan, magenta, amber, green, rose)
+    shared by the main and mini players.
+
+ -- re2zero <yangwu@uniontech.com>  Sat, 05 Dec 2026 14:39:56 +0800
+
 romus (0.3.4) unstable; urgency=medium
 
   * Put the detail-page category label (专辑 / 播放列表 / 网易云歌单) in the
