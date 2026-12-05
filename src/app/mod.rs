@@ -2,6 +2,7 @@
 
 pub mod mini_player;
 pub mod pages;
+pub mod player_area;
 pub mod shell;
 pub mod system_theme;
 

@@ -1,0 +1,2209 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Romus · 播放区重设计 · 四套风格</title>
+<style>
+  :root {
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --serif: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
+    --mono: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+    --page: #090a0d;
+    --card: #101116;
+    --text: #e9ebf1;
+    --muted: #8b909b;
+    --line: rgba(255, 255, 255, .08);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    min-height: 100vh;
+    background:
+      radial-gradient(1000px 520px at 50% -18%, rgba(90, 110, 180, .12), transparent 62%),
+      var(--page);
+    color: var(--text);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+  .icon { width: 16px; height: 16px; display: block; }
+  button { font: inherit; }
+
+  /* ---------- top bar ---------- */
+  .topbar {
+    position: sticky; top: 0; z-index: 40;
+    background: rgba(9, 10, 13, .74);
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: blur(18px) saturate(1.2);
+    -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  }
+  .topbar-inner {
+    max-width: 1280px; margin: 0 auto;
+    padding: 15px 28px;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 16px 24px; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 13px; min-width: 0; }
+  .brand-mark {
+    width: 38px; height: 38px; flex: none;
+    display: grid; place-items: center;
+    border-radius: 11px;
+    color: #fff;
+    background: linear-gradient(135deg, #5f7cff, #c04bff);
+    box-shadow: 0 8px 22px rgba(95, 124, 255, .32);
+  }
+  .brand-mark .icon { width: 16px; height: 16px; margin-left: 2px; }
+  .brand h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: .01em; }
+  .brand p { margin: 3px 0 0; font-size: 11.5px; color: var(--muted); }
+  .top-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .demo-note {
+    font-size: 10.5px; color: var(--muted);
+    border: 1px dashed var(--line);
+    border-radius: 999px; padding: 5px 10px; white-space: nowrap;
+  }
+  .seg { display: flex; gap: 2px; padding: 3px; background: #17181e; border: 1px solid var(--line); border-radius: 9px; }
+  .seg button {
+    border: 0; background: transparent; color: var(--muted);
+    font: inherit; font-size: 11.5px; line-height: 1;
+    padding: 6px 10px; border-radius: 7px; cursor: pointer;
+  }
+  .seg button[aria-pressed="true"] { color: var(--text); background: #23252d; box-shadow: 0 2px 9px rgba(0,0,0,.2); }
+  .global-play {
+    display: inline-flex; align-items: center; gap: 7px;
+    height: 33px; padding: 0 13px;
+    border: 0; border-radius: 9px;
+    background: #eceef5; color: #121318;
+    font-size: 12px; font-weight: 600;
+    cursor: pointer;
+  }
+  .global-play:hover { background: #fff; }
+  .global-play .icon { width: 13px; height: 13px; }
+  body.is-playing .ic-play { display: none; }
+  body:not(.is-playing) .ic-pause { display: none; }
+
+  /* ---------- page ---------- */
+  main { max-width: 1280px; margin: 0 auto; padding: 26px 28px 90px; }
+  .intro {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    gap: 18px; flex-wrap: wrap;
+    padding: 2px 4px 8px;
+  }
+  .intro p { margin: 0; max-width: 780px; font-size: 13px; line-height: 1.75; color: var(--muted); }
+  .intro strong { color: var(--text); font-weight: 600; }
+  .intro .hint {
+    font-size: 11px; color: var(--muted);
+    border: 1px dashed var(--line); border-radius: 999px; padding: 5px 11px; white-space: nowrap;
+  }
+
+  .concept { padding-top: 30px; }
+  .concept-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; padding: 0 5px 14px; }
+  .num { font: 600 11px var(--mono); color: var(--muted); letter-spacing: .12em; }
+  .concept-head h2 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: .01em; }
+  .concept-head .desc { flex: 1; min-width: 280px; margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--muted); }
+  .tags { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tag {
+    font-size: 10.5px; color: var(--muted);
+    border: 1px solid var(--line); background: #13141a;
+    border-radius: 999px; padding: 4px 9px; white-space: nowrap;
+  }
+  .tag.hot { color: #ffd9a1; border-color: rgba(255, 180, 90, .28); background: rgba(255, 160, 60, .08); }
+  .concept-foot { padding: 12px 5px 0; font-size: 10.5px; color: var(--muted); line-height: 1.7; }
+  .concept-foot b { color: #c9cdd7; font-weight: 500; }
+
+  /* ---------- stage base ---------- */
+  .stage {
+    position: relative;
+    height: 224px;
+    border-radius: 18px;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    box-shadow: 0 26px 70px rgba(0, 0, 0, .46);
+    isolation: isolate;
+  }
+  .player {
+    position: relative; z-index: 3;
+    height: 100%;
+    display: grid;
+    grid-template-columns: 126px minmax(0, 1fr) 148px;
+    align-items: center;
+    gap: 28px;
+    padding: 0 40px;
+  }
+  .main { position: relative; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+  .meta { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; min-width: 0; }
+  .meta-left { min-width: 0; }
+  .title {
+    font-size: 23px; font-weight: 600; line-height: 1.12;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .artist {
+    margin-top: 3px; font-size: 11.5px; letter-spacing: .02em;
+    opacity: .62; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .meta-side { flex: none; font-size: 9.5px; letter-spacing: .14em; opacity: .5; text-transform: uppercase; }
+  .viz-row { display: flex; align-items: center; gap: 10px; }
+  .time { width: 38px; flex: none; font-size: 10.5px; font-variant-numeric: tabular-nums; opacity: .62; }
+  .time.dur { text-align: left; }
+  .viz {
+    position: relative; flex: 1; min-width: 0;
+    height: 62px;
+    border-radius: 6px;
+    cursor: pointer;
+    touch-action: none;
+  }
+  .viz canvas { display: block; width: 100%; height: 62px; }
+  .seek-tip {
+    position: absolute; bottom: 56px; z-index: 5;
+    transform: translateX(-50%);
+    padding: 5px 8px; border-radius: 6px;
+    font-size: 10px; line-height: 1; white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    opacity: 0; pointer-events: none;
+    transition: opacity .12s ease;
+  }
+  .seek-tip.show { opacity: 1; }
+  .controls { display: flex; align-items: center; justify-content: center; gap: 11px; min-height: 46px; }
+  .icon-btn {
+    width: 30px; height: 30px; flex: none;
+    padding: 0; border: 0; border-radius: 7px;
+    background: transparent; color: inherit;
+    display: grid; place-items: center;
+    cursor: pointer;
+  }
+  .icon-btn:hover { background: rgba(255, 255, 255, .08); }
+  .icon-btn .icon { width: 15px; height: 15px; }
+  .play-btn {
+    width: 46px; height: 46px; flex: none;
+    padding: 0; border: 0; border-radius: 50%;
+    display: grid; place-items: center;
+    cursor: pointer;
+  }
+  .play-btn .icon { width: 18px; height: 18px; }
+  .ctrl-note {
+    position: absolute; right: 0; bottom: 15px;
+    font-size: 9.5px; letter-spacing: .16em; opacity: .4;
+  }
+  .extras { display: flex; align-items: center; justify-content: flex-end; gap: 16px; min-width: 0; }
+
+  /* =========================================================
+     01 · 水墨听雨
+     ========================================================= */
+  .stage-ink {
+    height: 232px;
+    color: #272119;
+    background:
+      radial-gradient(820px 420px at 82% 6%, #fbf4e4 0%, rgba(251, 244, 228, 0) 62%),
+      linear-gradient(180deg, #f3ebda 0%, #eadfcb 55%, #ded0b8 100%);
+    border-color: rgba(94, 72, 40, .28);
+  }
+  .ink-fibers {
+    position: absolute; inset: 0; z-index: 0; opacity: .7;
+    background-image:
+      repeating-linear-gradient(104deg, rgba(120, 92, 50, .05) 0 1px, transparent 1px 5px),
+      repeating-linear-gradient(14deg, rgba(120, 92, 50, .035) 0 1px, transparent 1px 7px);
+  }
+  .ink-sun {
+    position: absolute; right: 10.5%; top: 12%;
+    width: 156px; height: 156px; border-radius: 50%;
+    background: radial-gradient(circle at 42% 36%, rgba(179, 58, 43, .78), rgba(179, 58, 43, .22) 56%, rgba(179, 58, 43, 0) 70%);
+    filter: blur(.2px);
+    z-index: 0;
+  }
+  .ink-mountains {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    width: 100%; height: 58%; z-index: 0; opacity: .72;
+  }
+  .ink-frame {
+    position: absolute; inset: 12px; z-index: 2;
+    border: 1px solid rgba(104, 80, 44, .24);
+    border-radius: 10px;
+    pointer-events: none;
+  }
+  .ink-frame::before, .ink-frame::after {
+    content: ""; position: absolute; width: 26px; height: 26px;
+    border-color: rgba(169, 126, 63, .55); border-style: solid;
+  }
+  .ink-frame::before { left: 8px; top: 8px; border-width: 1px 0 0 1px; }
+  .ink-frame::after { right: 8px; bottom: 8px; border-width: 0 1px 1px 0; }
+  .ink-watermark {
+    position: absolute; right: 33%; top: 6%; z-index: 0;
+    font: 150px/1 var(--serif); color: rgba(45, 38, 27, .05);
+    transform: rotate(-6deg); pointer-events: none;
+  }
+  .petals { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+  .petals span {
+    position: absolute; top: -14px; left: var(--x);
+    width: var(--s); height: calc(var(--s) * .62);
+    border-radius: 62% 38% 58% 42%;
+    background: linear-gradient(135deg, rgba(176, 96, 96, .55), rgba(220, 176, 150, .24));
+    opacity: 0;
+    animation: petalFall var(--d) linear infinite;
+    animation-delay: var(--delay);
+  }
+  @keyframes petalFall {
+    0% { transform: translate3d(0, -14px, 0) rotate(0deg); opacity: 0; }
+    12% { opacity: .72; }
+    100% { transform: translate3d(70px, 250px, 0) rotate(320deg); opacity: 0; }
+  }
+  .stage-ink .player { grid-template-columns: 134px minmax(0, 1fr) 150px; gap: 28px; padding: 0 42px; }
+  .stage-ink .title {
+    font-family: var(--serif); font-size: 27px; font-weight: 600;
+    letter-spacing: .2em; color: #241f17;
+  }
+  .stage-ink .artist {
+    font-family: var(--serif); font-size: 12px; letter-spacing: .14em;
+    color: #7c6a50; opacity: 1;
+  }
+  .stage-ink .meta-side { font-family: var(--serif); color: #7d6a4d; letter-spacing: .22em; opacity: .85; }
+  .stage-ink .time { font-family: var(--serif); color: #6e5c42; letter-spacing: .06em; }
+  .stage-ink .icon-btn {
+    color: #5c4d35; border: 1px solid rgba(120, 95, 55, .26); border-radius: 50%;
+  }
+  .stage-ink .icon-btn:hover { background: rgba(120, 95, 55, .08); color: #2b241a; }
+  .stage-ink .play-btn {
+    color: #f7ecd2;
+    background: radial-gradient(circle at 34% 28%, #c9503c, #a23125 72%);
+    box-shadow: 0 8px 20px rgba(150, 45, 30, .28), inset 0 0 0 1px rgba(255, 238, 205, .14);
+    position: relative;
+  }
+  .stage-ink .play-btn::after {
+    content: ""; position: absolute; inset: -5px; border-radius: 50%;
+    border: 1px solid rgba(169, 126, 63, .35);
+  }
+  .stage-ink .play-btn:hover { filter: brightness(1.05); }
+  .stage-ink .ctrl-note { font-family: var(--serif); color: #8a7758; opacity: .8; letter-spacing: .28em; }
+  .stage-ink .seek-tip {
+    background: #f6ecd8; color: #4b3d2a;
+    border: 1px solid rgba(110, 84, 48, .28);
+    box-shadow: 0 8px 18px rgba(80, 55, 25, .16);
+    font-family: var(--serif);
+  }
+
+  .art-ink {
+    justify-self: center;
+    position: relative;
+    width: 126px; height: 126px;
+    border-radius: 50%;
+    box-shadow: 0 12px 26px rgba(80, 55, 25, .24);
+  }
+  .art-ink .art-inner {
+    position: absolute; inset: 7px; border-radius: 50%; overflow: hidden;
+    background:
+      radial-gradient(circle at 69% 25%, #b33a2b 0 8.5%, transparent 9.5%),
+      radial-gradient(ellipse 110% 30% at 28% 64%, rgba(74, 88, 80, .55) 0 58%, transparent 59%),
+      radial-gradient(ellipse 130% 34% at 82% 79%, rgba(52, 66, 59, .7) 0 58%, transparent 59%),
+      radial-gradient(ellipse 160% 38% at 18% 94%, rgba(34, 45, 40, .82) 0 58%, transparent 59%),
+      linear-gradient(180deg, #ded6c2 0%, #cbc3ad 46%, #a9ab98 100%);
+  }
+  .art-ink .art-inner::before {
+    content: ""; position: absolute; left: 26%; top: 37%;
+    width: 30px; height: 8px;
+    border-top: 1.2px solid rgba(250, 246, 235, .85);
+    border-radius: 50%;
+    transform: rotate(-14deg);
+  }
+  .art-ink::before {
+    content: ""; position: absolute; inset: -2px; border-radius: 50%;
+    border: 1px solid rgba(169, 126, 63, .68);
+  }
+  .art-ink::after {
+    content: ""; position: absolute; inset: -8px; border-radius: 50%;
+    border: 1px dashed rgba(169, 126, 63, .32);
+  }
+  .art-ink .stamp {
+    position: absolute; right: -7px; bottom: 1px; z-index: 2;
+    width: 33px; height: 33px; border-radius: 4px;
+    display: grid; place-items: center;
+    background: #a53326; color: #f6e9cf;
+    font-family: var(--serif); font-size: 10.5px; line-height: 1.1;
+    letter-spacing: .04em;
+    transform: rotate(4deg);
+    box-shadow: 0 4px 10px rgba(120, 30, 20, .25);
+  }
+  .extras-ink { gap: 18px; }
+  .poem {
+    writing-mode: vertical-rl;
+    font-family: var(--serif); font-size: 12.5px;
+    letter-spacing: .3em; line-height: 2;
+    color: #5d4d37;
+  }
+  .seal {
+    width: 46px; height: 46px; flex: none;
+    border: 2px solid #a53326; border-radius: 4px;
+    color: #a53326;
+    display: grid; place-items: center;
+    font-family: var(--serif); font-size: 14px; letter-spacing: .08em;
+    background: rgba(165, 51, 38, .035);
+    transform: rotate(-3deg);
+    opacity: .86;
+  }
+
+  /* =========================================================
+     02 · 霓虹脉冲
+     ========================================================= */
+  .stage-cyber {
+    height: 220px;
+    color: #e6fbff;
+    background:
+      radial-gradient(760px 320px at 50% 118%, rgba(255, 43, 214, .18), transparent 62%),
+      radial-gradient(540px 280px at 12% -10%, rgba(36, 240, 255, .14), transparent 68%),
+      linear-gradient(180deg, #04050c 0%, #070a16 58%, #0a0c1c 100%);
+    border-color: rgba(36, 240, 255, .26);
+  }
+  .cyber-grid {
+    position: absolute; left: -22%; right: -22%; bottom: -46%; height: 82%; z-index: 0;
+    background-image:
+      linear-gradient(rgba(36, 240, 255, .16) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(36, 240, 255, .16) 1px, transparent 1px);
+    background-size: 54px 54px;
+    transform: perspective(300px) rotateX(62deg);
+    transform-origin: bottom center;
+    animation: cyberGrid 7s linear infinite;
+    opacity: .7;
+  }
+  @keyframes cyberGrid { to { background-position: 0 54px, 54px 0; } }
+  .cyber-scan {
+    position: absolute; inset: 0; z-index: 1; pointer-events: none;
+    background: repeating-linear-gradient(180deg, rgba(255, 255, 255, .035) 0 1px, transparent 1px 3px);
+    opacity: .55;
+  }
+  .cyber-beam {
+    position: absolute; left: 18%; top: -40%; width: 1px; height: 180%; z-index: 0;
+    background: linear-gradient(180deg, transparent, rgba(255, 43, 214, .5), transparent);
+    box-shadow: 0 0 18px rgba(255, 43, 214, .5);
+    transform: rotate(14deg);
+    opacity: .35;
+  }
+  .cyber-beam.b2 { left: 76%; transform: rotate(-11deg); background: linear-gradient(180deg, transparent, rgba(36, 240, 255, .5), transparent); box-shadow: 0 0 18px rgba(36, 240, 255, .45); }
+  .cyber-frame {
+    position: absolute; inset: 11px; z-index: 2; pointer-events: none;
+    border: 1px solid rgba(36, 240, 255, .22);
+    clip-path: polygon(0 0, calc(100% - 24px) 0, 100% 24px, 100% 100%, 24px 100%, 0 calc(100% - 24px));
+  }
+  .cyber-frame::before, .cyber-frame::after {
+    content: ""; position: absolute; width: 30px; height: 30px;
+    border-color: rgba(36, 240, 255, .75); border-style: solid;
+  }
+  .cyber-frame::before { left: 0; top: 0; border-width: 2px 0 0 2px; }
+  .cyber-frame::after { right: 0; bottom: 0; border-width: 0 2px 2px 0; }
+  .cyber-hud {
+    position: absolute; z-index: 2; pointer-events: none;
+    font: 9px/1.6 var(--mono); letter-spacing: .16em; color: rgba(36, 240, 255, .55);
+  }
+  .cyber-hud.tl { left: 28px; top: 20px; }
+  .cyber-hud.tr { right: 28px; top: 20px; text-align: right; color: rgba(255, 43, 214, .62); }
+  .cyber-hud .bar { display: inline-block; width: 46px; height: 4px; margin-left: 8px; vertical-align: 1px; background: repeating-linear-gradient(90deg, rgba(36,240,255,.7) 0 3px, transparent 3px 5px); }
+  .stage-cyber .player { grid-template-columns: 128px minmax(0, 1fr) 138px; gap: 28px; padding: 0 38px; }
+  .stage-cyber .title {
+    position: relative;
+    font-size: 22px; font-weight: 800; letter-spacing: .16em; text-transform: uppercase;
+    color: #effeff;
+    text-shadow: 0 0 18px rgba(36, 240, 255, .4);
+    animation: cyberFlicker 6s infinite;
+  }
+  @keyframes cyberFlicker {
+    0%, 91%, 100% { text-shadow: 0 0 18px rgba(36, 240, 255, .4); }
+    92% { text-shadow: -2px 0 #ff2bd6, 2px 0 #24f0ff, 0 0 22px rgba(36, 240, 255, .5); }
+    94% { text-shadow: 2px 0 #ff2bd6, -2px 0 #24f0ff, 0 0 18px rgba(255, 43, 214, .5); }
+    96% { text-shadow: 0 0 18px rgba(36, 240, 255, .4); }
+  }
+  .stage-cyber .title::before, .stage-cyber .title::after {
+    content: attr(data-text);
+    position: absolute; left: 0; top: 0; width: 100%;
+    overflow: hidden; opacity: 0; pointer-events: none;
+  }
+  .stage-cyber .title::before {
+    color: #ff2bd6; clip-path: inset(0 0 56% 0);
+    animation: cyberGlitch 5.8s step-end infinite;
+  }
+  .stage-cyber .title::after {
+    color: #24f0ff; clip-path: inset(44% 0 0 0);
+    animation: cyberGlitch 5.8s step-end infinite .6s;
+  }
+  @keyframes cyberGlitch {
+    0%, 92%, 100% { opacity: 0; transform: translate(0, 0); }
+    93% { opacity: .85; transform: translate(-3px, 1px); }
+    95% { opacity: .6; transform: translate(3px, -1px); }
+    97% { opacity: 0; }
+  }
+  .stage-cyber .artist {
+    font: 9.5px/1.5 var(--mono); letter-spacing: .18em; text-transform: uppercase;
+    color: rgba(36, 240, 255, .62); opacity: 1;
+  }
+  .stage-cyber .meta-side { font-family: var(--mono); color: rgba(255, 43, 214, .72); }
+  .live-dot {
+    display: inline-block; width: 5px; height: 5px; margin-right: 5px;
+    border-radius: 50%; background: #ff2bd6;
+    box-shadow: 0 0 8px #ff2bd6;
+    animation: blink 1.4s steps(2, end) infinite;
+  }
+  @keyframes blink { 50% { opacity: .2; } }
+  .stage-cyber .time { font-family: var(--mono); color: rgba(165, 249, 255, .75); letter-spacing: .06em; }
+  .stage-cyber .icon-btn {
+    border: 1px solid rgba(36, 240, 255, .26);
+    border-radius: 0;
+    color: #86f6ff;
+    clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+  }
+  .stage-cyber .icon-btn:hover {
+    background: rgba(36, 240, 255, .1);
+    color: #fff;
+    box-shadow: 0 0 14px rgba(36, 240, 255, .32);
+  }
+  .stage-cyber .play-btn {
+    width: 46px; height: 46px; border-radius: 0;
+    border: 1px solid rgba(36, 240, 255, .65);
+    background: linear-gradient(135deg, rgba(36, 240, 255, .16), rgba(255, 43, 214, .2));
+    color: #f2ffff;
+    clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+    box-shadow: 0 0 26px rgba(36, 240, 255, .28), inset 0 0 18px rgba(255, 43, 214, .14);
+  }
+  .stage-cyber .play-btn:hover { background: linear-gradient(135deg, rgba(36, 240, 255, .24), rgba(255, 43, 214, .28)); }
+  .stage-cyber .ctrl-note { font-family: var(--mono); color: rgba(36, 240, 255, .5); letter-spacing: .2em; }
+  .stage-cyber .seek-tip {
+    background: #070b16; color: #9cf8ff;
+    border: 1px solid rgba(36, 240, 255, .45);
+    box-shadow: 0 0 18px rgba(36, 240, 255, .18);
+    font-family: var(--mono); letter-spacing: .08em;
+  }
+  .art-cyber {
+    justify-self: center; position: relative;
+    width: 114px; height: 114px;
+    border: 1px solid rgba(36, 240, 255, .52);
+    overflow: hidden;
+    background:
+      linear-gradient(0deg, rgba(255, 43, 214, .3), transparent 46%),
+      repeating-linear-gradient(90deg, rgba(36, 240, 255, .22) 0 2px, transparent 2px 13px),
+      radial-gradient(circle at 50% 24%, rgba(36, 240, 255, .55), transparent 46%),
+      linear-gradient(180deg, #07121f, #150a27);
+    box-shadow: 0 0 26px rgba(36, 240, 255, .2), inset 0 0 34px rgba(255, 43, 214, .14);
+  }
+  .cyber-city { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .art-cyber::before, .art-cyber::after {
+    content: ""; position: absolute; width: 14px; height: 14px;
+    border-color: #ff2bd6; border-style: solid; z-index: 2;
+  }
+  .art-cyber::before { left: -3px; top: -3px; border-width: 1px 0 0 1px; }
+  .art-cyber::after { right: -3px; bottom: -3px; border-width: 0 1px 1px 0; }
+  .art-cyber .glitch {
+    position: absolute; left: 0; right: 0; top: 35%; height: 9px;
+    background: linear-gradient(90deg, rgba(36, 240, 255, .6), rgba(255, 43, 214, .6));
+    mix-blend-mode: screen; opacity: .55;
+    animation: artGlitch 4.2s steps(1, end) infinite;
+  }
+  @keyframes artGlitch {
+    0%, 86%, 100% { transform: translateX(0); opacity: .2; }
+    87% { transform: translateX(-7px); opacity: .75; }
+    90% { transform: translateX(6px); opacity: .5; }
+    93% { transform: translateX(-2px); opacity: .7; }
+  }
+  .art-cyber .art-label {
+    position: absolute; left: 6px; bottom: 5px;
+    font: 7px var(--mono); letter-spacing: .18em; color: rgba(220, 255, 255, .72);
+  }
+  .extras-cyber { gap: 14px; }
+  .meter-pair { display: flex; align-items: flex-end; gap: 8px; }
+  .meter { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .meter span { font: 7px var(--mono); letter-spacing: .1em; color: rgba(36, 240, 255, .5); }
+  .meter-track {
+    position: relative; width: 9px; height: 68px;
+    background: rgba(36, 240, 255, .06);
+    border: 1px solid rgba(36, 240, 255, .2);
+    display: flex; align-items: flex-end; overflow: hidden;
+  }
+  .meter-track::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(180deg, transparent 0 3px, rgba(5, 6, 14, .8) 3px 5px);
+  }
+  .vu-fill {
+    display: block; width: 100%; height: 100%;
+    transform: scaleY(.3); transform-origin: bottom center;
+  }
+  .stage-cyber .vu-fill { background: linear-gradient(180deg, #ff2bd6, #24f0ff); }
+  .cyber-status {
+    font: 8px/1.7 var(--mono); letter-spacing: .12em;
+    color: rgba(36, 240, 255, .55); text-align: right;
+  }
+  .cyber-status .led {
+    display: inline-block; width: 5px; height: 5px; border-radius: 50%;
+    background: #b6ff3b; box-shadow: 0 0 8px #b6ff3b; margin-right: 4px;
+  }
+
+  /* =========================================================
+     03 · 午夜俱乐部
+     ========================================================= */
+  .stage-dj {
+    height: 236px;
+    color: #f6efe6;
+    background:
+      radial-gradient(820px 320px at 72% -18%, rgba(162, 75, 255, .24), transparent 62%),
+      radial-gradient(620px 280px at 16% 118%, rgba(255, 138, 31, .16), transparent 62%),
+      linear-gradient(180deg, #08060c 0%, #0b0811 55%, #06050a 100%);
+    border-color: rgba(255, 138, 31, .2);
+  }
+  .dj-beams {
+    position: absolute; left: 50%; top: 40%; width: 240%; height: 240%; z-index: 0;
+    transform-origin: 50% 0;
+    background: conic-gradient(from 0deg,
+      transparent 0deg 10deg, rgba(255, 138, 31, .10) 10deg 13deg, transparent 13deg 34deg,
+      rgba(162, 75, 255, .10) 34deg 37deg, transparent 37deg 60deg,
+      rgba(255, 138, 31, .07) 60deg 63deg, transparent 63deg 116deg,
+      rgba(162, 75, 255, .08) 116deg 120deg, transparent 120deg 180deg,
+      rgba(255, 138, 31, .08) 180deg 183deg, transparent 183deg 236deg,
+      rgba(162, 75, 255, .09) 236deg 240deg, transparent 240deg 300deg,
+      rgba(255, 138, 31, .06) 300deg 303deg, transparent 303deg 360deg);
+    animation: djBeam 18s linear infinite;
+    mix-blend-mode: screen;
+    pointer-events: none;
+  }
+  @keyframes djBeam { to { transform: rotate(360deg); } }
+  .dj-haze {
+    position: absolute; inset: 0; z-index: 0; pointer-events: none;
+    background:
+      radial-gradient(620px 180px at 50% 112%, rgba(255, 138, 31, .12), transparent 70%),
+      radial-gradient(460px 160px at 84% 88%, rgba(162, 75, 255, .12), transparent 70%);
+  }
+  .dj-floor {
+    position: absolute; left: -10%; right: -10%; bottom: -12%; height: 34%; z-index: 0;
+    background-image:
+      linear-gradient(rgba(255, 138, 31, .16) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 138, 31, .12) 1px, transparent 1px);
+    background-size: 64px 30px;
+    transform: perspective(260px) rotateX(64deg);
+    transform-origin: bottom center;
+    opacity: .6;
+  }
+  .dj-console {
+    position: absolute; inset: 12px 14px; z-index: 2;
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, .08);
+    background: linear-gradient(180deg, rgba(24, 20, 30, .55), rgba(9, 7, 12, .55));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 20px 50px rgba(0, 0, 0, .3);
+    pointer-events: none;
+  }
+  .dj-console::before {
+    content: ""; position: absolute; left: 18px; right: 18px; top: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, rgba(255, 138, 31, .55), rgba(162, 75, 255, .45), transparent);
+    opacity: .8;
+  }
+  .dj-hud {
+    position: absolute; z-index: 2; pointer-events: none;
+    font: 8.5px/1.6 var(--mono); letter-spacing: .16em;
+  }
+  .dj-hud.tl { left: 30px; top: 20px; color: rgba(255, 138, 31, .6); }
+  .dj-hud.tr { right: 30px; top: 20px; color: rgba(255, 255, 255, .35); text-align: right; }
+  .on-air {
+    display: inline-flex; align-items: center; gap: 5px;
+    color: #ff5b52; font-weight: 700;
+  }
+  .on-air::before {
+    content: ""; width: 5px; height: 5px; border-radius: 50%;
+    background: #ff5b52; box-shadow: 0 0 9px #ff5b52;
+    animation: blink 1.2s steps(2, end) infinite;
+  }
+  .stage-dj .player { grid-template-columns: 180px minmax(0, 1fr) 166px; gap: 30px; padding: 0 46px; }
+  .stage-dj .controls { justify-content: flex-start; }
+  .stage-dj .ctrl-note { position: static; bottom: auto; margin-left: 4px; }
+  .stage-dj .title {
+    font-size: 24px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase;
+    color: #fff8ee; text-shadow: 0 0 22px rgba(255, 138, 31, .22);
+  }
+  .stage-dj .artist {
+    font: 9.5px/1.5 var(--mono); letter-spacing: .18em; text-transform: uppercase;
+    color: rgba(255, 196, 138, .7); opacity: 1;
+  }
+  .stage-dj .meta-side { font-family: var(--mono); color: rgba(255, 255, 255, .38); }
+  .stage-dj .time { font-family: var(--mono); color: rgba(255, 233, 210, .7); }
+  .stage-dj .icon-btn { color: rgba(255, 240, 225, .7); border-radius: 50%; }
+  .stage-dj .icon-btn:hover { background: rgba(255, 255, 255, .08); color: #fff; }
+  .stage-dj .play-btn {
+    width: 50px; height: 50px;
+    color: #1a0f05;
+    background: radial-gradient(circle at 32% 26%, #ffc270, #ff8a1f 58%, #c76210 100%);
+    box-shadow: 0 0 30px rgba(255, 138, 31, .4), inset 0 1px 0 rgba(255, 255, 255, .4);
+    position: relative;
+  }
+  .stage-dj .play-btn::after {
+    content: ""; position: absolute; inset: -6px; border-radius: 50%;
+    border: 1px solid rgba(255, 138, 31, .28);
+    animation: djPulse 1.4s ease-out infinite;
+  }
+  @keyframes djPulse {
+    0% { transform: scale(.92); opacity: .7; }
+    100% { transform: scale(1.24); opacity: 0; }
+  }
+  .stage-dj .ctrl-note { font-family: var(--mono); color: rgba(255, 255, 255, .32); letter-spacing: .18em; }
+  .stage-dj .seek-tip {
+    background: #120d16; color: #ffd7ad;
+    border: 1px solid rgba(255, 138, 31, .35);
+    box-shadow: 0 0 20px rgba(255, 138, 31, .16);
+    font-family: var(--mono);
+  }
+  .dj-chip {
+    height: 24px; padding: 0 9px;
+    display: inline-flex; align-items: center;
+    border: 1px solid rgba(255, 255, 255, .14);
+    border-radius: 5px;
+    font: 8px var(--mono); letter-spacing: .14em;
+    color: rgba(255, 255, 255, .45);
+    background: rgba(255, 255, 255, .03);
+  }
+  .dj-chip.hot { color: #ffb168; border-color: rgba(255, 138, 31, .4); background: rgba(255, 138, 31, .07); }
+
+  .art-dj { justify-self: center; position: relative; width: 164px; height: 164px; }
+  .vinyl {
+    position: absolute; left: 0; top: 8px;
+    width: 150px; height: 150px; border-radius: 50%;
+    background:
+      radial-gradient(circle at 50% 50%, transparent 0 20%, rgba(255, 255, 255, .04) 21% 22%, transparent 23%),
+      repeating-radial-gradient(circle at 50% 50%, #0b0b0d 0 2px, #141417 2px 3px, #08080a 3px 5px);
+    box-shadow: 0 14px 30px rgba(0, 0, 0, .5), inset 0 0 20px rgba(255, 255, 255, .05);
+    animation: vinylSpin 9s linear infinite;
+  }
+  .vinyl::after {
+    content: ""; position: absolute; inset: 0; border-radius: 50%;
+    background: conic-gradient(from 0deg, transparent 0 40deg, rgba(255, 255, 255, .09) 46deg 52deg, transparent 58deg 360deg);
+  }
+  @keyframes vinylSpin { to { transform: rotate(360deg); } }
+  body:not(.is-playing) .vinyl { animation-play-state: paused; }
+  .vinyl-label {
+    position: absolute; inset: 38%; border-radius: 50%;
+    background:
+      radial-gradient(circle at 36% 30%, rgba(255, 220, 160, .8), transparent 42%),
+      linear-gradient(135deg, #ff8a1f, #a24bff);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .25);
+    display: grid; place-items: center;
+  }
+  .vinyl-label::after {
+    content: ""; width: 5px; height: 5px; border-radius: 50%;
+    background: #0b0b0d; box-shadow: 0 0 0 1px rgba(255, 255, 255, .3);
+  }
+  .vinyl-label::before {
+    content: "NOVA";
+    position: absolute; left: 0; right: 0; top: 23%;
+    text-align: center;
+    font: 6px var(--mono); letter-spacing: .16em;
+    color: rgba(32, 12, 8, .7);
+  }
+  .xfade-a, .xfade-b {
+    position: absolute; bottom: -1px; z-index: 2;
+    font: 7px var(--mono); letter-spacing: .1em;
+    color: rgba(255, 255, 255, .3); pointer-events: none;
+  }
+  .xfade-a { left: 2px; }
+  .xfade-b { right: 2px; }
+  .tonearm {
+    position: absolute; right: 2px; top: -2px; width: 3px; height: 90px;
+    background: linear-gradient(180deg, #e7ded0, #8f8578);
+    border-radius: 2px;
+    transform: rotate(24deg);
+    transform-origin: top center;
+    box-shadow: 0 0 8px rgba(0, 0, 0, .4);
+  }
+  .tonearm::before {
+    content: ""; position: absolute; left: -5px; bottom: -10px;
+    width: 13px; height: 22px; border-radius: 3px;
+    background: linear-gradient(180deg, #ded5c7, #8d8376);
+  }
+  .tonearm::after {
+    content: ""; position: absolute; left: -6px; top: -7px;
+    width: 15px; height: 15px; border-radius: 50%;
+    background: #2a2530; border: 1px solid rgba(255, 255, 255, .2);
+  }
+  .extras-dj { flex-direction: column; align-items: flex-end; gap: 8px; }
+  .dj-meters { display: flex; gap: 12px; align-items: flex-end; }
+  .dj-meter { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .dj-meter span { font: 7px var(--mono); letter-spacing: .14em; color: rgba(255, 180, 120, .6); }
+  .stage-dj .meter-track {
+    width: 10px; height: 70px;
+    background: rgba(255, 138, 31, .06);
+    border-color: rgba(255, 138, 31, .22);
+  }
+  .stage-dj .meter-track::after {
+    background: repeating-linear-gradient(180deg, transparent 0 3px, rgba(8, 6, 12, .82) 3px 5px);
+  }
+  .stage-dj .vu-fill { background: linear-gradient(180deg, #ff4d3d, #ff8a1f 45%, #ffd36a); }
+  .dj-readout { display: flex; align-items: center; gap: 10px; font-family: var(--mono); }
+  .dj-readout b { font-size: 19px; letter-spacing: .04em; color: #ffd7ad; font-weight: 700; }
+  .dj-readout span { font-size: 7.5px; letter-spacing: .16em; color: rgba(255, 255, 255, .4); }
+  .drop-led {
+    padding: 3px 7px; border: 1px solid rgba(255, 77, 61, .3);
+    border-radius: 4px; font: 7px var(--mono); letter-spacing: .14em;
+    color: rgba(255, 77, 61, .45); font-style: normal;
+  }
+  .drop-led.hot {
+    color: #fff; background: #ff4d3d;
+    box-shadow: 0 0 14px rgba(255, 77, 61, .55);
+    border-color: #ff4d3d;
+  }
+
+  /* =========================================================
+     04 · 蒸汽波电台
+     ========================================================= */
+  .stage-vapor {
+    height: 228px;
+    color: #fff5ec;
+    background:
+      radial-gradient(760px 300px at 50% 0%, rgba(255, 255, 255, .12), transparent 60%),
+      linear-gradient(180deg, #241241 0%, #5a2a74 30%, #b34b86 52%, #ff8f9c 62%, #ffc48a 70%, #1a0f33 70.4%, #0e0820 100%);
+    border-color: rgba(255, 175, 215, .3);
+  }
+  .vapor-sun {
+    position: absolute; left: 52%; top: 6%; z-index: 3;
+    width: 176px; height: 176px; border-radius: 50%;
+    transform: translateX(-50%);
+    background: linear-gradient(180deg, #fff3b8 0%, #ffd38e 38%, #ff8f9c 72%, #ff5aa8 100%);
+    box-shadow: 0 0 80px rgba(255, 120, 170, .42);
+    opacity: .44;
+    pointer-events: none;
+  }
+  .vapor-sun::after {
+    content: ""; position: absolute; inset: 0; border-radius: 50%;
+    background: repeating-linear-gradient(180deg, transparent 0 9px, rgba(36, 18, 60, .62) 9px 13px);
+    mask-image: linear-gradient(180deg, transparent 0 18%, #000 18%);
+    -webkit-mask-image: linear-gradient(180deg, transparent 0 18%, #000 18%);
+  }
+  .vapor-tracking {
+    position: absolute; left: 16px; right: 16px; top: 18%; height: 2px; z-index: 3;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .32), rgba(102, 224, 255, .45), transparent);
+    opacity: .45;
+    animation: vhsTrack 7s linear infinite;
+  }
+  @keyframes vhsTrack {
+    0% { top: 14%; opacity: 0; }
+    7% { opacity: .45; }
+    55% { top: 72%; opacity: .22; }
+    82% { opacity: 0; }
+    100% { top: 88%; opacity: 0; }
+  }
+  .vapor-shade {
+    position: absolute; inset: 0; z-index: 3; pointer-events: none;
+    background: linear-gradient(180deg,
+      transparent 26%,
+      rgba(14, 7, 28, .12) 46%,
+      rgba(14, 7, 28, .46) 76%,
+      rgba(10, 5, 22, .62) 100%);
+  }
+  .vapor-grid {
+    position: absolute; left: -12%; right: -12%; bottom: -6%; height: 38%; z-index: 0;
+    background-image:
+      linear-gradient(rgba(102, 224, 255, .7) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 122, 217, .55) 1px, transparent 1px);
+    background-size: 62px 34px;
+    transform: perspective(240px) rotateX(64deg);
+    transform-origin: bottom center;
+    animation: vaporGrid 3.2s linear infinite;
+    opacity: .8;
+  }
+  @keyframes vaporGrid { to { background-position: 0 34px, 0 0; } }
+  .vapor-scan {
+    position: absolute; inset: 0; z-index: 1; pointer-events: none;
+    background: repeating-linear-gradient(180deg, rgba(20, 8, 36, .22) 0 1px, transparent 1px 3px);
+    opacity: .5;
+  }
+  .vapor-shape {
+    position: absolute; z-index: 0; pointer-events: none;
+    filter: saturate(1.1);
+  }
+  .vapor-sphere {
+    left: 5%; top: 20%;
+    width: 54px; height: 54px; border-radius: 50%;
+    background:
+      radial-gradient(circle at 34% 28%, rgba(255, 255, 255, .95), rgba(255, 255, 255, .2) 22%, transparent 34%),
+      linear-gradient(145deg, #ffb3e2, #7f6bff 55%, #66e0ff);
+    box-shadow: 0 10px 30px rgba(127, 107, 255, .35);
+    animation: floatY 7s ease-in-out infinite;
+  }
+  .vapor-pyramid {
+    right: 7%; top: 16%;
+    width: 0; height: 0;
+    border-left: 27px solid transparent;
+    border-right: 27px solid transparent;
+    border-bottom: 46px solid #b9a7ff;
+    opacity: .55;
+    animation: floatY 9s ease-in-out infinite reverse;
+  }
+  @keyframes floatY {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-10px); }
+  }
+  .vapor-palms {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 0;
+    width: 100%; height: 52%; opacity: .8; pointer-events: none;
+  }
+  .vapor-panel {
+    position: absolute; inset: 13px 16px; z-index: 2;
+    border-radius: 18px;
+    background: linear-gradient(180deg, rgba(33, 16, 52, .36), rgba(18, 9, 34, .46));
+    border: 1px solid rgba(255, 255, 255, .22);
+    box-shadow: 0 0 0 1px rgba(255, 122, 217, .14), 0 24px 60px rgba(0, 0, 0, .35);
+    backdrop-filter: blur(7px) saturate(1.2);
+    -webkit-backdrop-filter: blur(7px) saturate(1.2);
+    pointer-events: none;
+  }
+  .vapor-panel::before {
+    content: ""; position: absolute; inset: -1px; border-radius: 19px;
+    padding: 1px;
+    background: linear-gradient(115deg, rgba(255, 122, 217, .75), rgba(102, 224, 255, .65), rgba(255, 242, 216, .7));
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+  .vapor-osd {
+    position: absolute; z-index: 4; pointer-events: none;
+    font: 8.5px/1.5 var(--mono); letter-spacing: .16em; color: rgba(255, 255, 255, .72);
+    text-shadow: 0 0 8px rgba(255, 122, 217, .6);
+  }
+  .vapor-osd.tl { left: 30px; top: 22px; }
+  .vapor-osd.tr { right: 30px; top: 22px; text-align: right; }
+  .vapor-osd .rec { color: #ff7ad9; }
+  .stage-vapor .player { grid-template-columns: 126px minmax(0, 1fr) 132px; gap: 26px; padding: 0 44px; }
+  .stage-vapor .title {
+    font-family: var(--serif); font-style: italic; font-size: 24px; font-weight: 600;
+    letter-spacing: .06em; color: #fff8ef;
+    text-shadow: 0 2px 18px rgba(255, 122, 217, .35);
+  }
+  .stage-vapor .artist {
+    font: 9.5px/1.5 var(--mono); letter-spacing: .16em; text-transform: uppercase;
+    color: rgba(255, 214, 236, .7); opacity: 1;
+  }
+  .stage-vapor .meta-side { font-family: var(--mono); color: rgba(255, 242, 216, .55); }
+  .stage-vapor .time { font-family: var(--mono); color: rgba(255, 235, 244, .72); }
+  .stage-vapor .icon-btn {
+    color: #2b1839;
+    background: linear-gradient(180deg, #fffdf7 0%, #d9d7e6 42%, #9aa6c4 72%, #f3eefb 100%);
+    border-radius: 6px;
+    box-shadow: 0 2px 7px rgba(20, 8, 36, .35), inset 0 1px 0 rgba(255, 255, 255, .8);
+  }
+  .stage-vapor .icon-btn:hover { filter: brightness(1.08); }
+  .stage-vapor .play-btn {
+    width: 46px; height: 46px; border-radius: 50%;
+    color: #241033;
+    background: linear-gradient(135deg, #ffe3a6 0%, #ff9ecb 38%, #ff7ad9 62%, #66e0ff 100%);
+    box-shadow: 0 0 26px rgba(255, 122, 217, .38), inset 0 1px 0 rgba(255, 255, 255, .7);
+  }
+  .stage-vapor .ctrl-note { font-family: var(--mono); color: rgba(255, 242, 216, .5); letter-spacing: .16em; }
+  .stage-vapor .seek-tip {
+    background: rgba(31, 14, 48, .92); color: #ffe7f2;
+    border: 1px solid rgba(255, 122, 217, .4);
+    box-shadow: 0 0 18px rgba(255, 122, 217, .2);
+    font-family: var(--mono);
+  }
+  .art-vapor { justify-self: center; position: relative; width: 112px; height: 112px; }
+  .art-vapor .art-inner {
+    position: absolute; inset: 0; overflow: hidden; border-radius: 4px;
+    background:
+      radial-gradient(circle at 50% 40%, #fff0b0 0 10%, rgba(255, 154, 114, .9) 11% 22%, transparent 23%),
+      repeating-linear-gradient(180deg, transparent 0 5px, rgba(255, 90, 168, .3) 5px 7px),
+      linear-gradient(180deg, #5b3cff 0%, #b75bdf 42%, #ff7ad9 64%, #ffc48a 82%, #2a1646 83%);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .25);
+  }
+  .art-vapor .art-inner::after {
+    content: ""; position: absolute; inset: 0;
+    background:
+      linear-gradient(rgba(102, 224, 255, .45) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 122, 217, .4) 1px, transparent 1px);
+    background-size: 18px 14px;
+    transform: perspective(80px) rotateX(58deg);
+    transform-origin: bottom;
+    opacity: .55;
+  }
+  .art-vapor::before {
+    content: ""; position: absolute; inset: -3px; border-radius: 6px;
+    background: linear-gradient(135deg, #ff7ad9, #66e0ff, #fff2d8);
+    z-index: -1;
+  }
+  .art-vapor .vhs-tag {
+    position: absolute; left: 5px; top: 4px;
+    font: 6.5px var(--mono); letter-spacing: .12em; color: #ffb3cf;
+    text-shadow: 0 0 6px rgba(255, 122, 217, .7);
+  }
+  .art-vapor .vhs-time {
+    position: absolute; right: 5px; bottom: 4px;
+    font: 6.5px var(--mono); letter-spacing: .08em; color: rgba(255, 255, 255, .8);
+  }
+  .extras-vapor { flex-direction: column; align-items: flex-end; gap: 7px; }
+  .cassette {
+    position: relative;
+    width: 100px; height: 58px;
+    border-radius: 6px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, .18), rgba(255, 255, 255, .05));
+    border: 1px solid rgba(255, 255, 255, .3);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .3);
+    display: flex; align-items: center; justify-content: center; gap: 14px;
+    overflow: hidden;
+  }
+  .cassette::before {
+    content: ""; position: absolute; left: 10px; right: 10px; top: 7px; height: 1px;
+    background: rgba(255, 255, 255, .3);
+  }
+  .cassette span {
+    position: absolute; left: 8px; bottom: 5px;
+    font: 6.5px var(--mono); letter-spacing: .15em; color: rgba(255, 255, 255, .6);
+  }
+  .reel {
+    width: 22px; height: 22px; border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, .55);
+    background:
+      conic-gradient(from 0deg, #ff7ad9 0 60deg, transparent 60deg 120deg, #66e0ff 120deg 180deg, transparent 180deg 240deg, #ff7ad9 240deg 300deg, transparent 300deg 360deg);
+    opacity: .85;
+    animation: reelSpin 4s linear infinite;
+  }
+  @keyframes reelSpin { to { transform: rotate(360deg); } }
+  body:not(.is-playing) .reel { animation-play-state: paused; }
+  .vapor-stereo {
+    font: 7.5px/1.5 var(--mono); letter-spacing: .16em; text-align: right;
+    color: rgba(255, 255, 255, .55);
+  }
+  .vapor-stereo b { color: #ffd9a1; letter-spacing: .08em; }
+
+  /* ---------- responsive ---------- */
+  @media (max-width: 1040px) {
+    .player { grid-template-columns: 104px minmax(0, 1fr) 118px; gap: 18px; padding: 0 24px; }
+    .stage-ink .player, .stage-cyber .player, .stage-dj .player, .stage-vapor .player { padding: 0 26px; }
+    .stage-dj .player { grid-template-columns: 140px minmax(0, 1fr) 140px; gap: 20px; }
+    .art-ink { width: 102px; height: 102px; }
+    .art-cyber { width: 94px; height: 94px; }
+    .art-dj { width: 132px; height: 132px; }
+    .vinyl { width: 122px; height: 122px; }
+    .art-vapor { width: 92px; height: 92px; }
+    .extras-ink .poem { display: none; }
+    .title { font-size: 20px; }
+    .stage-ink .title { font-size: 23px; }
+  }
+  @media (max-width: 840px) {
+    .concept-head .desc { min-width: 100%; order: 3; }
+    .stage { height: auto; min-height: 208px; }
+    .stage-ink, .stage-cyber, .stage-dj, .stage-vapor { height: auto; min-height: 208px; }
+    .player, .stage-ink .player, .stage-cyber .player, .stage-dj .player, .stage-vapor .player {
+      grid-template-columns: 1fr; padding: 22px 24px; gap: 12px;
+    }
+    .art, .extras { display: none; }
+    .meta-side { display: none; }
+    .stage-vapor .player { padding: 30px 34px; }
+    .stage-dj .player { padding: 30px 30px; }
+    .vapor-osd.tr { display: none; }
+    .cyber-hud.tr { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ink-sun, .petals span, .vapor-sun, .vapor-shape, .dj-beams { animation: none !important; }
+  }
+</style>
+</head>
+<body class="is-playing">
+
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.2c0-.8.9-1.3 1.6-.9l9.2 6.8c.6.4.6 1.4 0 1.8l-9.2 6.8c-.7.4-1.6-.1-1.6-.9Z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4.2" height="15" rx="1.4" fill="currentColor"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.4" fill="currentColor"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M19 20 9 12l10-8Z" fill="currentColor"/><rect x="4.6" y="5" width="2" height="14" rx="1" fill="currentColor"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M5 20l10-8L5 4Z" fill="currentColor"/><rect x="17.4" y="5" width="2" height="14" rx="1" fill="currentColor"/></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.8-1.1 2-1.7 3.3-1.7H22"/><path d="m18 2 4 4-4 4"/>
+    <path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2"/><path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/><path d="m18 14 4 4-4 4"/>
+  </symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/>
+    <path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>
+  </symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8Z"/>
+  </symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M11 5 6 9H3v6h3l5 4Z"/><path d="M15.5 8.7a5 5 0 0 1 0 6.6"/><path d="M18.4 5.8a9 9 0 0 1 0 12.4"/>
+  </symbol>
+  <symbol id="i-queue" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M21 15V6"/><circle cx="18.5" cy="18" r="2.5"/><path d="M12 12H3"/><path d="M16 6H3"/><path d="M12 18H3"/>
+  </symbol>
+  <symbol id="i-lyrics" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/><path d="M9 21h6"/>
+  </symbol>
+  <symbol id="i-more" viewBox="0 0 24 24" fill="currentColor">
+    <circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/>
+  </symbol>
+</svg>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-mark"><svg class="icon"><use href="#i-play"/></svg></div>
+      <div>
+        <h1>播放区重设计 · 四套风格</h1>
+        <p>不再受 88px 播放条限制 · 整个底部播放区域一起重做</p>
+      </div>
+    </div>
+    <div class="top-controls">
+      <span class="demo-note">无音频 · 演示进度与动效</span>
+      <div class="seg" aria-label="演示倍速">
+        <button type="button" data-speed="1" aria-pressed="true">1×</button>
+        <button type="button" data-speed="4" aria-pressed="false">4×</button>
+      </div>
+      <button type="button" class="global-play" id="play-btn">
+        <svg class="icon ic-play"><use href="#i-play"/></svg>
+        <svg class="icon ic-pause"><use href="#i-pause"/></svg>
+        <span id="play-label">暂停</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="intro">
+    <p><strong>四种把播放器变成舞台的方式。</strong> 封面、信息、控制、进度可视化与氛围全部重做；点击或拖动任意进度可视化即可定位，顶部可切换演示倍速。</p>
+    <div class="hint">Space 暂停 · ←/→ 跳 5 秒</div>
+  </div>
+
+  <!-- ================= 01 INK ================= -->
+  <section class="concept">
+    <div class="concept-head">
+      <span class="num">01</span>
+      <h2>水墨听雨</h2>
+      <p class="desc">宣纸为底，墨山为景。笔锋走到哪里，哪里就亮起；墨点从琴弦上溅起，花瓣从画外飘落。</p>
+      <div class="tags"><span class="tag hot">古风</span><span class="tag">东方</span><span class="tag">浅色舞台</span></div>
+    </div>
+    <div class="stage stage-ink">
+      <div class="ink-fibers"></div>
+      <div class="ink-sun"></div>
+      <div class="ink-watermark">听</div>
+      <svg class="ink-mountains" viewBox="0 0 1200 220" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="inkFar" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#5c665c" stop-opacity=".32"/>
+            <stop offset="1" stop-color="#2c342f" stop-opacity=".1"/>
+          </linearGradient>
+          <linearGradient id="inkNear" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#37413b" stop-opacity=".5"/>
+            <stop offset="1" stop-color="#202722" stop-opacity=".22"/>
+          </linearGradient>
+        </defs>
+        <path d="M0 168 L78 128 L142 150 L232 88 L318 146 L402 118 L478 152 L566 68 L654 140 L760 98 L858 150 L952 110 L1042 150 L1122 124 L1200 158 L1200 220 L0 220Z" fill="url(#inkFar)"/>
+        <path d="M0 204 L88 172 L170 188 L262 150 L350 186 L432 160 L522 192 L622 146 L722 188 L822 166 L922 192 L1022 166 L1122 192 L1200 176 L1200 220 L0 220Z" fill="url(#inkNear)"/>
+      </svg>
+      <div class="petals" aria-hidden="true">
+        <span style="--x:8%;--d:11s;--delay:0s;--s:8px"></span>
+        <span style="--x:19%;--d:14s;--delay:2.2s;--s:6px"></span>
+        <span style="--x:33%;--d:9s;--delay:4.1s;--s:7px"></span>
+        <span style="--x:47%;--d:16s;--delay:1.2s;--s:9px"></span>
+        <span style="--x:61%;--d:12s;--delay:5.4s;--s:6px"></span>
+        <span style="--x:73%;--d:10s;--delay:3.3s;--s:8px"></span>
+        <span style="--x:85%;--d:15s;--delay:6.5s;--s:7px"></span>
+        <span style="--x:94%;--d:13s;--delay:0.8s;--s:5px"></span>
+      </div>
+      <div class="ink-frame"></div>
+      <div class="player">
+        <div class="art art-ink">
+          <div class="art-inner"></div>
+          <div class="stamp">听雨</div>
+        </div>
+        <div class="main">
+          <div class="meta">
+            <div class="meta-left">
+              <div class="title">听雨</div>
+              <div class="artist">青花瓷 · 古琴改编</div>
+            </div>
+            <div class="meta-side">第七弦 · 慢板</div>
+          </div>
+          <div class="viz-row">
+            <span class="time time-cur">1:18</span>
+            <div class="viz" data-kind="ink">
+              <canvas aria-label="水墨频谱进度"></canvas>
+              <div class="seek-tip"></div>
+            </div>
+            <span class="time time-dur">3:42</span>
+          </div>
+          <div class="controls">
+            <button type="button" class="icon-btn" aria-label="随机播放"><svg class="icon"><use href="#i-shuffle"/></svg></button>
+            <button type="button" class="icon-btn" aria-label="上一首"><svg class="icon"><use href="#i-prev"/></svg></button>
+            <button type="button" class="play-btn" aria-label="播放或暂停">
+              <svg class="icon ic-play"><use href="#i-play"/></svg>
+              <svg class="icon ic-pause"><use href="#i-pause"/></svg>
+            </button>
+            <button type="button" class="icon-btn" aria-label="下一首"><svg class="icon"><use href="#i-next"/></svg></button>
+            <button type="button" class="icon-btn" aria-label="循环播放"><svg class="icon"><use href="#i-repeat"/></svg></button>
+            <span class="ctrl-note">宫 · 商 · 角</span>
+          </div>
+        </div>
+        <div class="extras extras-ink">
+          <div class="poem">雨打芭蕉<br>声入七弦</div>
+          <div class="seal">听雨</div>
+        </div>
+      </div>
+    </div>
+    <div class="concept-foot"><b>核心动效：</b>黑墨频谱柱 + 金色笔尖 + 墨点上升 + 朱砂游标 + 宣纸飘花。整块区域是一张会呼吸的纸，而不是一条播放条。</div>
+  </section>
+
+  <!-- ================= 02 CYBER ================= -->
+  <section class="concept">
+    <div class="concept-head">
+      <span class="num">02</span>
+      <h2>霓虹脉冲</h2>
+      <p class="desc">把播放区做成一块赛博终端：LED 频谱、扫描线、偶发故障，进度是数据总线上的一束光。</p>
+      <div class="tags"><span class="tag hot">赛博</span><span class="tag">霓虹</span><span class="tag">高能</span></div>
+    </div>
+    <div class="stage stage-cyber">
+      <div class="cyber-grid"></div>
+      <div class="cyber-beam"></div>
+      <div class="cyber-beam b2"></div>
+      <div class="cyber-scan"></div>
+      <div class="cyber-frame"></div>
+      <div class="cyber-hud tl">SYS.AUDIO // 001<span class="bar"></span></div>
+      <div class="cyber-hud tr">NEURAL LINK ACTIVE<br>48kHz / 24bit</div>
+      <div class="player">
+        <div class="art art-cyber">
+          <svg class="cyber-city" viewBox="0 0 114 114" preserveAspectRatio="none" aria-hidden="true">
+            <g fill="#04070e" opacity=".9">
+              <rect x="0" y="78" width="9" height="36"/><rect x="11" y="64" width="7" height="50"/>
+              <rect x="20" y="84" width="8" height="30"/><rect x="30" y="56" width="10" height="58"/>
+              <rect x="42" y="74" width="7" height="40"/><rect x="51" y="66" width="9" height="48"/>
+              <rect x="62" y="82" width="8" height="32"/><rect x="72" y="58" width="10" height="56"/>
+              <rect x="84" y="76" width="7" height="38"/><rect x="93" y="68" width="9" height="46"/>
+              <rect x="104" y="84" width="10" height="30"/>
+            </g>
+            <g fill="#24f0ff" opacity=".55">
+              <rect x="32" y="62" width="2" height="2"/><rect x="35" y="68" width="2" height="2"/><rect x="32" y="74" width="2" height="2"/>
+              <rect x="74" y="64" width="2" height="2"/><rect x="77" y="70" width="2" height="2"/><rect x="74" y="76" width="2" height="2"/>
+              <rect x="95" y="74" width="2" height="2"/><rect x="98" y="80" width="2" height="2"/>
+            </g>
+            <g fill="#ff2bd6" opacity=".5">
+              <rect x="13" y="70" width="2" height="2"/><rect x="16" y="76" width="2" height="2"/>
+              <rect x="53" y="72" width="2" height="2"/><rect x="56" y="78" width="2" height="2"/>
+            </g>
+          </svg>
+          <div class="glitch"></div>
+          <div class="art-label">SYS//AUDIO</div>
+        </div>
+        <div class="main">
+          <div class="meta">
+            <div class="meta-left">
+              <div class="title" data-text="NEON RUNNER">NEON RUNNER</div>
+              <div class="artist">CYBERDRIVE · NIGHT CITY SESSIONS</div>
+            </div>
+            <div class="meta-side"><span class="live-dot"></span>LIVE // 01</div>
+          </div>
+          <div class="viz-row">
+            <span class="time time-cur">1:18</span>
+            <div class="viz" data-kind="cyber">
+              <canvas aria-label="赛博 LED 频谱进度"></canvas>
+              <div class="seek-tip"></div>
+            </div>
+            <span class="time time-dur">3:42</span>
+          </div>
+          <div class="controls">
+            <button type="button" class="icon-btn" aria-label="随机播放"><svg class="icon"><use href="#i-shuffle"/></svg></button>
+            <button type="button" class="icon-btn" aria-label="上一首"><svg class="icon"><use href="#i-prev"/></svg></button>
+            <button type="button" class="play-btn" aria-label="播放或暂停">
+              <svg class="icon ic-play"><use href="#i-play"/></svg>
+              <svg class="icon ic-pause"><use href="#i-pause"/></svg>
+            </button>
+            <button type="button" class="icon-btn" aria-label="下一首"><svg class="icon"><use href="#i-next"/></svg></button>
+            <button type="button" class="icon-btn" aria-label="循环播放"><svg class="icon"><use href="#i-repeat"/></svg></button>
+            <span class="ctrl-note">DATA STREAM // 88.8</span>
+          </div>
+        </div>
+        <div class="extras extras-cyber">
+          <div class="meter-pair">
+            <div class="meter"><div class="meter-track"><i class="vu-fill" data-au="cyber-l"></i></div><span>L</span></div>
+            <div class="meter"><div class="meter-track"><i class="vu-fill" data-au="cyber-r"></i></div><span>R</span></div>
+          </div>
+          <div class="cyber-status"><span class="led"></span>SYNC<br>48k</div>
+        </div>
+      </div>
+    </div>
+    <div class="concept-foot"><b>核心动效：</b>LED 分段频谱 + 数据总线轨道 + 像素雨 + 扫描线扫过 + 游标菱形扫描头。整块区域像一台正在解码的音频终端。</div>
+  </section>
+
+  <!-- ================= 03 DJ ================= -->
+  <section class="concept">
+    <div class="concept-head">
+      <span class="num">03</span>
+      <h2>午夜俱乐部</h2>
+      <p class="desc">黑胶在转，VU 表在跳，十字推子就是进度。整块区域是 DJ 台，不是播放条。</p>
+      <div class="tags"><span class="tag hot">DJ</span><span class="tag">夜店</span><span class="tag">律动</span></div>
+    </div>
+    <div class="stage stage-dj">
+      <div class="dj-beams"></div>
+      <div class="dj-haze"></div>
+      <div class="dj-floor"></div>
+      <div class="dj-console"></div>
+      <div class="dj-hud tl">CLUB MODE // 128 BPM</div>
+      <div class="dj-hud tr"><span class="on-air">ON AIR</span><br>SIDE A · 03:42</div>
+      <div class="player">
+        <div class="art art-dj">
+          <div class="vinyl"><div class="vinyl-label"></div></div>
+          <div class="tonearm"></div>
+        </div>
+        <div class="main">
+          <div class="meta">
+            <div class="meta-left">
+              <div class="title">MIDNIGHT DRIVE</div>
+              <div class="artist">DJ NOVA · 128 BPM · A MINOR</div>
+            </div>
+            <div class="meta-side">CLUB MODE // A-SIDE</div>
+          </div>
+          <div class="viz-row">
+            <span class="time time-cur">1:18</span>
+            <div class="viz" data-kind="dj">
+              <span class="xfade-a">A</span><span class="xfade-b">B</span>
+              <canvas aria-label="DJ 波形与 crossfader 进度"></canvas>
+              <div class="seek-tip"></div>
+            </div>
+            <span class="time time-dur">3:42</span>
+          </div>
+          <div class="controls">
+            <span class="dj-chip">CUE</span>
+            <button type="button" class="icon-btn" aria-label="上一首"><svg class="icon"><use href="#i-prev"/></svg></button>
+            <button type="button" class="play-btn" aria-label="播放或暂停">
+              <svg class="icon ic-play"><use href="#i-play"/></svg>
+              <svg class="icon ic-pause"><use href="#i-pause"/></svg>
+            </button>
+            <button type="button" class="icon-btn" aria-label="下一首"><svg class="icon"><use href="#i-next"/></svg></button>
+            <button type="button" class="icon-btn" aria-label="循环播放"><svg class="icon"><use href="#i-repeat"/></svg></button>
+            <span class="dj-chip hot">SYNC</span>
+            <span class="ctrl-note">MIXER // 02</span>
+          </div>
+        </div>
+        <div class="extras extras-dj">
+          <div class="dj-meters">
+            <div class="dj-meter"><div class="meter-track"><i class="vu-fill" data-au="dj-l"></i></div><span>L</span></div>
+            <div class="dj-meter"><div class="meter-track"><i class="vu-fill" data-au="dj-r"></i></div><span>R</span></div>
+          </div>
+          <div class="dj-readout"><b>128</b><span>BPM</span><em class="drop-led">DROP</em></div>
+        </div>
+      </div>
+    </div>
+    <div class="concept-foot"><b>核心动效：</b>旋转黑胶 + 唱臂 + 镜像波形 + 金属推子 + 双通道 VU + 频闪/光束。进度不是线，是 DJ 的 crossfader。</div>
+  </section>
+
+  <!-- ================= 04 VAPOR ================= -->
+  <section class="concept">
+    <div class="concept-head">
+      <span class="num">04</span>
+      <h2>蒸汽波电台</h2>
+      <p class="desc">落日、网格、镀铬与 VHS 寻轨。播放区变成一扇 1980s 的窗，进度条是磁带上的磁迹。</p>
+      <div class="tags"><span class="tag hot">蒸汽波</span><span class="tag">复古未来</span><span class="tag">梦幻</span></div>
+    </div>
+    <div class="stage stage-vapor">
+      <div class="vapor-sun"></div>
+      <div class="vapor-grid"></div>
+      <div class="vapor-shape vapor-sphere"></div>
+      <div class="vapor-shape vapor-pyramid"></div>
+      <svg class="vapor-palms" viewBox="0 0 1200 160" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M20 160 C24 120 30 92 38 66 C24 78 12 96 2 114 C16 88 32 72 46 62 C30 54 18 40 10 26 C28 42 44 50 54 52 C44 34 40 18 40 2 C50 24 58 42 62 58 C72 40 86 26 102 18 C88 38 78 56 72 70 C90 60 110 58 128 62 C108 72 90 84 78 96 C86 118 90 140 90 160 Z" fill="#1b1030" opacity=".78"/>
+        <path d="M1180 160 C1176 120 1170 92 1162 66 C1176 78 1188 96 1198 114 C1184 88 1168 72 1154 62 C1170 54 1182 40 1190 26 C1172 42 1156 50 1146 52 C1156 34 1160 18 1160 2 C1150 24 1142 42 1138 58 C1128 40 1114 26 1098 18 C1112 38 1122 56 1128 70 C1110 60 1090 58 1072 62 C1092 72 1110 84 1122 96 C1114 118 1110 140 1110 160 Z" fill="#1b1030" opacity=".7"/>
+      </svg>
+      <div class="vapor-scan"></div>
+      <div class="vapor-panel"></div>
+      <div class="vapor-tracking"></div>
+      <div class="vapor-shade"></div>
+      <div class="vapor-osd tl"><span class="rec">● REC</span> · PLAY ▶</div>
+      <div class="vapor-osd tr">AESTHETIC FM 88.8<br>STEREO / SP</div>
+      <div class="player">
+        <div class="art art-vapor">
+          <div class="art-inner"></div>
+          <div class="vhs-tag">● REC</div>
+          <div class="vhs-time">00:18</div>
+        </div>
+        <div class="main">
+          <div class="meta">
+            <div class="meta-left">
+              <div class="title">プラスティック・ラブ</div>
+              <div class="artist">MARIYA TAKEUCHI · 1984</div>
+            </div>
+            <div class="meta-side">AESTHETIC FM 88.8</div>
+          </div>
+          <div class="viz-row">
+            <span class="time time-cur">1:18</span>
+            <div class="viz" data-kind="vapor">
+              <canvas aria-label="蒸汽波频谱与磁带进度"></canvas>
+              <div class="seek-tip"></div>
+            </div>
+            <span class="time time-dur">3:42</span>
+          </div>
+          <div class="controls">
+            <button type="button" class="icon-btn" aria-label="随机播放"><svg class="icon"><use href="#i-shuffle"/></svg></button>
+            <button type="button" class="icon-btn" aria-label="上一首"><svg class="icon"><use href="#i-prev"/></svg></button>
+            <button type="button" class="play-btn" aria-label="播放或暂停">
+              <svg class="icon ic-play"><use href="#i-play"/></svg>
+              <svg class="icon ic-pause"><use href="#i-pause"/></svg>
+            </button>
+            <button type="button" class="icon-btn" aria-label="下一首"><svg class="icon"><use href="#i-next"/></svg></button>
+            <button type="button" class="icon-btn" aria-label="循环播放"><svg class="icon"><use href="#i-repeat"/></svg></button>
+            <span class="ctrl-note">SIDE A · 88.8</span>
+          </div>
+        </div>
+        <div class="extras extras-vapor">
+          <div class="cassette">
+            <i class="reel"></i>
+            <i class="reel"></i>
+            <span>SIDE A · 88.8</span>
+          </div>
+          <div class="vapor-stereo">STEREO<br><b>▮▮▮▮</b></div>
+        </div>
+      </div>
+    </div>
+    <div class="concept-foot"><b>核心动效：</b>粉青频谱 + 镀铬磁带寻轨条 + VHS 追踪错位 + 上升气泡 + 滚动网格。播放器像一盒正在播放的旧磁带。</div>
+  </section>
+</main>
+
+<script>
+(() => {
+  'use strict';
+
+  const TAU = Math.PI * 2;
+  const DURATION = 222; // 3:42
+  const DPR_CAP = 2;
+
+  const state = {
+    ratio: 0.33,
+    playing: true,
+    dragging: false,
+    speed: 1,
+    music: 0,
+  };
+
+  const surfaces = [];
+
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const mix = (a, b, k) => [
+    a[0] + (b[0] - a[0]) * k,
+    a[1] + (b[1] - a[1]) * k,
+    a[2] + (b[2] - a[2]) * k,
+  ];
+  const rgba = (c, a) =>
+    `rgba(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])},${a})`;
+
+  function fmt(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  function beatPulse(t) {
+    return Math.pow(0.5 + 0.5 * Math.sin(t * 11.2), 8);
+  }
+
+  // Deterministic pseudo-spectrum shared by all themes.
+  function spectrumValue(i, t) {
+    const v =
+      0.52 * Math.sin(t * 2.05 + i * 0.47 + Math.sin(i * 0.17) * 1.9) +
+      0.30 * Math.sin(t * 4.11 - i * 0.23) +
+      0.16 * Math.sin(t * 6.83 + i * 0.91) +
+      0.10 * Math.sin(t * 10.7 - i * 0.57);
+    return clamp(0.42 + 0.58 * v, 0, 1);
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    const rr = Math.max(0, Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function dot(ctx, x, y, r, fill) {
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TAU);
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+
+  function fit(canvas) {
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(1, Math.round(rect.width));
+    const h = Math.max(1, Math.round(rect.height));
+    const dpr = Math.min(DPR_CAP, window.devicePixelRatio || 1);
+    if (canvas._w === w && canvas._h === h && canvas._dpr === dpr) return;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    canvas._w = w;
+    canvas._h = h;
+    canvas._dpr = dpr;
+  }
+
+  function ensureHeights(s, n) {
+    if (!s.heights || s.n !== n) {
+      s.heights = new Float32Array(n);
+      s.n = n;
+    }
+    return s.heights;
+  }
+
+  function drawGuide(ctx, s, W, H, y, color) {
+    if (!s.hovering || s.hoverRatio == null) return;
+    const x = clamp(s.hoverRatio * W, 1, W - 1);
+    ctx.fillStyle = color;
+    ctx.fillRect(x - 0.5, 1, 1, H - 2);
+    dot(ctx, x, y, 2.2, color);
+  }
+
+  // -------------------------------------------------------------------
+  // 01 · Ink
+  // -------------------------------------------------------------------
+  function drawInk(s, ctx, W, H, dt) {
+    const t = state.music;
+    const playX = clamp(state.ratio * W, 1, W - 1);
+    const base = H - 12;
+    const pitch = 12;
+    const n = Math.max(10, Math.floor(W / pitch));
+    const hs = ensureHeights(s, n);
+
+    s.energy = lerp(s.energy || 0, state.playing ? 1 : 0.15, 1 - Math.pow(.01, dt));
+    const energy = s.energy;
+
+    // 手绘感底线
+    ctx.strokeStyle = 'rgba(52,44,32,.32)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 0; x <= W; x += 4) {
+      const y = base + Math.sin(x * .026) * .8 + Math.sin(x * .011 + 1.7) * .7;
+      if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    const inkGrad = ctx.createLinearGradient(0, base - 38, 0, base);
+    inkGrad.addColorStop(0, 'rgba(58,50,38,.48)');
+    inkGrad.addColorStop(1, 'rgba(29,24,17,.92)');
+
+    for (let i = 0; i < n; i++) {
+      const x = (i + .5) * pitch;
+      const v = spectrumValue(i, t);
+      const played = x <= playX;
+      const target = played
+        ? clamp((.12 + .88 * v) * energy, .02, 1)
+        : .06 + .20 * v;
+      const k = played && target > hs[i] ? 1 - Math.pow(.004, dt) : 1 - Math.pow(.08, dt);
+      hs[i] = lerp(hs[i], target, k);
+    }
+
+    // 墨晕：沿已播放频谱的顶部铺一层淡墨
+    ctx.beginPath();
+    ctx.moveTo(0, base);
+    let edgeX = 0;
+    for (let i = 0; i < n; i++) {
+      const x = (i + .5) * pitch;
+      if (x > playX) break;
+      const h = 1.4 + hs[i] * (H - 24);
+      ctx.lineTo(x, base - h);
+      edgeX = x;
+    }
+    ctx.lineTo(edgeX, base);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(35,29,21,.10)';
+    ctx.fill();
+
+    for (let i = 0; i < n; i++) {
+      const x = (i + .5) * pitch;
+      const played = x <= playX;
+      const h = 1.4 + hs[i] * (H - 24);
+      const bw = played ? 6.4 : 4.2;
+      ctx.globalAlpha = .68 + .32 * Math.abs(Math.sin(i * 1.37));
+      if (played) {
+        ctx.fillStyle = inkGrad;
+        roundRect(ctx, x - bw / 2, base - h, bw, h, bw / 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = 'rgba(70,58,40,.17)';
+        roundRect(ctx, x - bw / 2, base - h, bw, h, bw / 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      if (played) dot(ctx, x, base - h, 1.2, 'rgba(169,126,63,.72)');
+    }
+
+    // 笔锋边缘
+    ctx.strokeStyle = 'rgba(35,29,21,.22)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const x = (i + .5) * pitch;
+      if (x > playX) break;
+      const h = 1.4 + hs[i] * (H - 24);
+      if (i === 0) ctx.moveTo(x, base - h);
+      else ctx.lineTo(x, base - h);
+    }
+    ctx.stroke();
+
+    // 笔锋 / 游标
+    const glow = ctx.createRadialGradient(playX, base - 10, 0, playX, base - 10, 30);
+    glow.addColorStop(0, 'rgba(179,58,43,.20)');
+    glow.addColorStop(1, 'rgba(179,58,43,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(playX - 30, base - 42, 60, 52);
+
+    ctx.fillStyle = 'rgba(29,24,17,.95)';
+    ctx.beginPath();
+    ctx.moveTo(playX - 1.4, base - 30);
+    ctx.quadraticCurveTo(playX + 4.6, base - 24, playX + 3.2, base + 3);
+    ctx.quadraticCurveTo(playX, base + 5, playX - 3.2, base + 3);
+    ctx.quadraticCurveTo(playX - 4.2, base - 22, playX - 1.4, base - 30);
+    ctx.fill();
+    dot(ctx, playX, base + 2, 3.4, '#a53326');
+    dot(ctx, playX, base + 2, 1.2, 'rgba(246,234,208,.92)');
+
+    // 墨点
+    if (state.playing) {
+      s.emitAcc = (s.emitAcc || 0) + dt * 14;
+      while (s.emitAcc >= 1) {
+        s.emitAcc -= 1;
+        s.parts.push({
+          x: Math.random() * Math.max(1, playX),
+          y: base - 2,
+          vx: (Math.random() - .5) * 4,
+          vy: -6 - Math.random() * 12,
+          age: 0,
+          life: .8 + Math.random() * .8,
+          r: .8 + Math.random() * 1.4,
+          gold: Math.random() < .18,
+        });
+      }
+      // 笔尖滴墨
+      s.dripAcc = (s.dripAcc || 0) + dt * 2.2;
+      while (s.dripAcc >= 1) {
+        s.dripAcc -= 1;
+        s.parts.push({
+          x: playX + (Math.random() - .5) * 6,
+          y: base - 24,
+          vx: (Math.random() - .5) * 2,
+          vy: 8 + Math.random() * 16,
+          age: 0,
+          life: .55 + Math.random() * .45,
+          r: .9 + Math.random() * 1.1,
+          drip: true,
+        });
+      }
+    }
+    if (s.parts.length > 52) s.parts.splice(0, s.parts.length - 52);
+    for (let i = s.parts.length - 1; i >= 0; i--) {
+      const p = s.parts[i];
+      p.age += dt;
+      if (p.age >= p.life) {
+        s.parts.splice(i, 1);
+        continue;
+      }
+      if (p.drip) p.vy += 90 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      const a = 1 - p.age / p.life;
+      if (p.drip) {
+        ctx.fillStyle = `rgba(35,29,21,${a * .5})`;
+        roundRect(ctx, p.x - .6, p.y, 1.2, 3.2, .6);
+        ctx.fill();
+      } else {
+        dot(ctx, p.x, p.y, p.r * (.5 + a * .5), p.gold
+          ? `rgba(169,126,63,${a * .8})`
+          : `rgba(35,29,21,${a * .55})`);
+      }
+    }
+
+    // 朱砂涟漪
+    const phase = (t * 1.5) % 1;
+    ctx.strokeStyle = `rgba(165,51,38,${.12 * (1 - phase)})`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.ellipse(playX, base + 1, 8 + phase * 26, 2 + phase * 5, 0, 0, TAU);
+    ctx.stroke();
+
+    drawGuide(ctx, s, W, H, base, 'rgba(110,86,52,.5)');
+  }
+
+  // -------------------------------------------------------------------
+  // 02 · Cyber
+  // -------------------------------------------------------------------
+  function drawCyber(s, ctx, W, H, dt) {
+    const t = state.music;
+    const playX = clamp(state.ratio * W, 2, W - 2);
+    const railY = H - 8;
+    const pitch = 8.5;
+    const n = Math.max(8, Math.floor(W / pitch));
+    const hs = ensureHeights(s, n);
+
+    s.energy = lerp(s.energy || 0, state.playing ? 1 : 0.16, 1 - Math.pow(.01, dt));
+    const energy = s.energy;
+
+    const railGrad = ctx.createLinearGradient(0, 0, Math.max(1, W), 0);
+    railGrad.addColorStop(0, '#24f0ff');
+    railGrad.addColorStop(.62, '#6f8dff');
+    railGrad.addColorStop(1, '#ff2bd6');
+
+    const barGrad = ctx.createLinearGradient(0, 0, Math.max(1, playX), 0);
+    barGrad.addColorStop(0, '#24f0ff');
+    barGrad.addColorStop(.55, '#58c8ff');
+    barGrad.addColorStop(1, '#ff2bd6');
+
+    // 基线刻度
+    ctx.fillStyle = 'rgba(36,240,255,.12)';
+    for (let x = 0; x < W; x += 26) ctx.fillRect(x, railY + 5, 1, 3);
+
+    // 轨道分段
+    for (let x = 0; x < W; x += 10) {
+      const on = x < playX;
+      ctx.fillStyle = on ? railGrad : 'rgba(74,102,160,.2)';
+      ctx.fillRect(x + 1, railY - 1.5, 7, 3);
+    }
+
+    // LED 频谱
+    for (let i = 0; i < n; i++) {
+      const x = (i + .5) * pitch;
+      const v = spectrumValue(i, t);
+      const played = x <= playX;
+      const target = played
+        ? clamp((.08 + .92 * v) * energy, .03, 1)
+        : .035 + .14 * v;
+      const k = played && target > hs[i] ? 1 - Math.pow(.002, dt) : 1 - Math.pow(.06, dt);
+      hs[i] = lerp(hs[i], target, k);
+
+      let h = 3 + hs[i] * (H - 22);
+      let ox = 0;
+      // 偶发故障条
+      if (played && Math.sin(t * 7.3 + i * 2.1) > .965) {
+        ox = (Math.sin(t * 31.0 + i) > 0 ? 1 : -1) * 4;
+        h *= 1.16;
+      }
+      ctx.fillStyle = played ? barGrad : 'rgba(84,110,170,.32)';
+      for (let y = railY - 9; y > railY - 9 - h; y -= 4) {
+        ctx.fillRect(x - 2 + ox, y - 2, 4, 2);
+      }
+      if (played && Math.sin(t * 7.3 + i * 2.1) > .965) {
+        ctx.fillStyle = 'rgba(255,255,255,.65)';
+        ctx.fillRect(x - 2 + ox, railY - 9 - h, 4, 2);
+      }
+    }
+
+    // 像素雨
+    if (state.playing) {
+      s.emitAcc = (s.emitAcc || 0) + dt * 34;
+      while (s.emitAcc >= 1) {
+        s.emitAcc -= 1;
+        s.parts.push({
+          x: Math.random() * Math.max(2, playX),
+          y: railY - 12,
+          vx: (Math.random() - .5) * 10,
+          vy: 26 + Math.random() * 52,
+          age: 0,
+          life: .35 + Math.random() * .5,
+          r: .7 + Math.random() * 1.2,
+          hot: Math.random(),
+        });
+      }
+    }
+    if (s.parts.length > 110) s.parts.splice(0, s.parts.length - 110);
+    for (let i = s.parts.length - 1; i >= 0; i--) {
+      const p = s.parts[i];
+      p.age += dt;
+      if (p.age >= p.life || p.y > H) {
+        s.parts.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      const a = 1 - p.age / p.life;
+      ctx.fillStyle = p.hot > .55
+        ? `rgba(255,43,214,${a * .65})`
+        : `rgba(36,240,255,${a * .75})`;
+      ctx.fillRect(p.x, p.y, p.r, p.r * 2.2);
+    }
+
+    // 扫描线
+    const sy = ((t * 30) % (H + 30)) - 15;
+    const scan = ctx.createLinearGradient(0, sy - 4, 0, sy + 4);
+    scan.addColorStop(0, 'rgba(36,240,255,0)');
+    scan.addColorStop(.5, 'rgba(36,240,255,.10)');
+    scan.addColorStop(1, 'rgba(36,240,255,0)');
+    ctx.fillStyle = scan;
+    ctx.fillRect(0, sy - 4, W, 8);
+
+    // 游标
+    const glow = ctx.createLinearGradient(playX, railY - 46, playX, railY + 4);
+    glow.addColorStop(0, 'rgba(36,240,255,0)');
+    glow.addColorStop(.55, 'rgba(36,240,255,.16)');
+    glow.addColorStop(1, 'rgba(255,43,214,.2)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(playX - 12, railY - 46, 24, 50);
+
+    ctx.fillStyle = 'rgba(240,255,255,.92)';
+    ctx.fillRect(playX - .5, railY - 38, 1, 42);
+
+    ctx.fillStyle = '#eaffff';
+    ctx.beginPath();
+    ctx.moveTo(playX, railY - 8);
+    ctx.lineTo(playX + 5, railY);
+    ctx.lineTo(playX, railY + 8);
+    ctx.lineTo(playX - 5, railY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,43,214,.8)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(36,240,255,.4)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(playX, railY, 11, 0, TAU);
+    ctx.stroke();
+
+    // 故障切片
+    if (Math.sin(t * 2.3) > .93) {
+      const bandY = H * .22 + (Math.sin(t * 9.1) * .5 + .5) * H * .34;
+      const off = Math.sin(t * 27.0) * 5;
+      ctx.fillStyle = 'rgba(255,43,214,.10)';
+      ctx.fillRect(off, bandY, playX, 3);
+      ctx.fillStyle = 'rgba(36,240,255,.10)';
+      ctx.fillRect(-off, bandY + 4, playX, 2);
+    }
+
+    drawGuide(ctx, s, W, H, railY, 'rgba(36,240,255,.55)');
+  }
+
+  // -------------------------------------------------------------------
+  // 03 · DJ
+  // -------------------------------------------------------------------
+  function drawDj(s, ctx, W, H, dt) {
+    const t = state.music;
+    const playX = clamp(state.ratio * W, 8, W - 8);
+    const cy = H * .38;
+    const railY = H - 10;
+    const pitch = 6.2;
+    const n = Math.max(12, Math.floor(W / pitch));
+    const hs = ensureHeights(s, n);
+
+    s.energy = lerp(s.energy || 0, state.playing ? 1 : 0.18, 1 - Math.pow(.008, dt));
+    const energy = s.energy;
+
+    ctx.fillStyle = 'rgba(255,255,255,.06)';
+    ctx.fillRect(0, cy - .5, W, 1);
+
+    const hot = ctx.createLinearGradient(0, 0, Math.max(1, playX), 0);
+    hot.addColorStop(0, 'rgba(255,138,31,.55)');
+    hot.addColorStop(.65, '#ff8a1f');
+    hot.addColorStop(1, '#ff4d6d');
+
+    for (let i = 0; i < n; i++) {
+      const x = (i + .5) * pitch;
+      const v = spectrumValue(i, t);
+      const played = x <= playX;
+      const target = played
+        ? clamp((.10 + .90 * v) * energy, .03, 1)
+        : .07 + .22 * v;
+      const k = played && target > hs[i] ? 1 - Math.pow(.003, dt) : 1 - Math.pow(.07, dt);
+      hs[i] = lerp(hs[i], target, k);
+
+      const h = 1.6 + hs[i] * (H * .32);
+      const bw = 4.2;
+      ctx.fillStyle = played ? hot : 'rgba(160,130,190,.32)';
+      roundRect(ctx, x - bw / 2, cy - h, bw, h * 2, 2);
+      ctx.fill();
+      if (played) {
+        dot(ctx, x, cy - h - 1, .9, 'rgba(255,211,106,.6)');
+        dot(ctx, x, cy + h + 1, .9, 'rgba(255,211,106,.6)');
+      }
+    }
+
+    // crossfader 轨道
+    roundRect(ctx, 0, railY - 3, W, 6, 3);
+    ctx.fillStyle = 'rgba(255,255,255,.08)';
+    ctx.fill();
+
+    const railFill = ctx.createLinearGradient(0, 0, W, 0);
+    railFill.addColorStop(0, 'rgba(255,138,31,.35)');
+    railFill.addColorStop(1, 'rgba(255,77,109,.75)');
+    roundRect(ctx, 0, railY - 3, Math.max(6, playX), 6, 3);
+    ctx.fillStyle = railFill;
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255,255,255,.22)';
+    for (let x = 24; x < W; x += 36) ctx.fillRect(x, railY - 9, 1, 5);
+
+    // 推子
+    const knobW = 18;
+    const knobH = 20;
+    const glow = ctx.createRadialGradient(playX, railY, 0, playX, railY, 34);
+    glow.addColorStop(0, 'rgba(255,138,31,.35)');
+    glow.addColorStop(1, 'rgba(255,138,31,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(playX - 34, railY - 30, 68, 60);
+
+    const metal = ctx.createLinearGradient(0, railY - knobH / 2, 0, railY + knobH / 2);
+    metal.addColorStop(0, '#f7efe2');
+    metal.addColorStop(.45, '#c8beb0');
+    metal.addColorStop(1, '#7e7468');
+    roundRect(ctx, playX - knobW / 2, railY - knobH / 2, knobW, knobH, 4);
+    ctx.fillStyle = metal;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.35)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(35,20,12,.55)';
+    ctx.fillRect(playX - knobW / 2 + 3, railY - 1, knobW - 6, 1.4);
+
+    ctx.fillStyle = 'rgba(255,255,255,.28)';
+    ctx.font = '8px "JetBrains Mono", monospace';
+    ctx.fillText('A', 3, railY + 16);
+    ctx.fillText('B', W - 10, railY + 16);
+
+    // 火星
+    if (state.playing) {
+      s.emitAcc = (s.emitAcc || 0) + dt * 30;
+      while (s.emitAcc >= 1) {
+        s.emitAcc -= 1;
+        s.parts.push({
+          x: playX + (Math.random() - .5) * 10,
+          y: railY - 6,
+          vx: (Math.random() - .5) * 34,
+          vy: -18 - Math.random() * 34,
+          age: 0,
+          life: .45 + Math.random() * .7,
+          r: .7 + Math.random() * 1.2,
+        });
+      }
+    }
+    if (s.parts.length > 70) s.parts.splice(0, s.parts.length - 70);
+    for (let i = s.parts.length - 1; i >= 0; i--) {
+      const p = s.parts[i];
+      p.age += dt;
+      if (p.age >= p.life) {
+        s.parts.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 40 * dt;
+      const a = 1 - p.age / p.life;
+      dot(ctx, p.x, p.y, p.r * (.5 + a * .5), `rgba(255,160,70,${a * .8})`);
+    }
+
+    // 频闪
+    const flash = beatPulse(t) * .055 * energy;
+    if (flash > .004) {
+      ctx.fillStyle = `rgba(255,190,140,${flash})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    drawGuide(ctx, s, W, H, railY, 'rgba(255,180,120,.55)');
+  }
+
+  // -------------------------------------------------------------------
+  // 04 · Vapor
+  // -------------------------------------------------------------------
+  function drawVapor(s, ctx, W, H, dt) {
+    const t = state.music;
+    const playX = clamp(state.ratio * W, 6, W - 6);
+    const cy = H * .38;
+    const railY = H - 11;
+    const pitch = 7.2;
+    const n = Math.max(10, Math.floor(W / pitch));
+    const hs = ensureHeights(s, n);
+
+    s.energy = lerp(s.energy || 0, state.playing ? 1 : 0.16, 1 - Math.pow(.01, dt));
+    const energy = s.energy;
+
+    ctx.save();
+    // 偶发 VHS 抖动
+    const jitter = Math.sin(t * 3.1) > .985 ? Math.sin(t * 61) * 1.5 : 0;
+    if (jitter) ctx.translate(jitter, 0);
+
+    ctx.fillStyle = 'rgba(255,255,255,.07)';
+    ctx.fillRect(0, cy - .5, W, 1);
+
+    // 已播放区的柔光
+    if (playX > 4) {
+      const wash = ctx.createLinearGradient(0, 0, playX, 0);
+      wash.addColorStop(0, 'rgba(255,122,217,.02)');
+      wash.addColorStop(1, 'rgba(102,224,255,.09)');
+      ctx.fillStyle = wash;
+      ctx.fillRect(0, cy - 26, playX, 52);
+    }
+
+    const pastel = ctx.createLinearGradient(0, 0, Math.max(1, playX), 0);
+    pastel.addColorStop(0, '#ff7ad9');
+    pastel.addColorStop(.55, '#d7a6ff');
+    pastel.addColorStop(1, '#66e0ff');
+
+    for (let i = 0; i < n; i++) {
+      const x = (i + .5) * pitch;
+      const v = spectrumValue(i, t);
+      const played = x <= playX;
+      const target = played
+        ? clamp((.08 + .92 * v) * energy, .02, 1)
+        : .05 + .15 * v;
+      const k = played && target > hs[i] ? 1 - Math.pow(.003, dt) : 1 - Math.pow(.07, dt);
+      hs[i] = lerp(hs[i], target, k);
+
+      const h = 1.4 + hs[i] * (H * .30);
+      const bw = 4;
+      if (played) {
+        ctx.fillStyle = 'rgba(255,190,235,.10)';
+        roundRect(ctx, x - bw / 2 - 1.5, cy - h - 1.5, bw + 3, h * 2 + 3, 4);
+        ctx.fill();
+        ctx.fillStyle = pastel;
+        roundRect(ctx, x - bw / 2, cy - h, bw, h * 2, 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,.22)';
+        roundRect(ctx, x - bw / 2, cy - h, bw, h * 2, 2);
+        ctx.fill();
+      }
+    }
+
+    // 磁带轨道
+    roundRect(ctx, 0, railY - 3, W, 6, 3);
+    ctx.fillStyle = 'rgba(23,10,40,.55)';
+    ctx.fill();
+    roundRect(ctx, 0, railY - 3, Math.max(6, playX), 6, 3);
+    const tape = ctx.createLinearGradient(0, 0, Math.max(1, playX), 0);
+    tape.addColorStop(0, 'rgba(255,122,217,.55)');
+    tape.addColorStop(1, 'rgba(102,224,255,.8)');
+    ctx.fillStyle = tape;
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255,255,255,.18)';
+    for (let x = 18; x < W; x += 30) ctx.fillRect(x, railY - 7, 1, 4);
+
+    // VHS 追踪错位
+    for (let k = 0; k < 3; k++) {
+      const off = (k - 1) * 3 + Math.sin(t * 9 + k) * 1.5;
+      ctx.fillStyle = k === 1 ? 'rgba(102,224,255,.5)' : 'rgba(255,122,217,.45)';
+      ctx.fillRect(playX - 13 + off, railY - 8 + k * 5, 26, 2);
+    }
+
+    // 镀铬滑块
+    const knobW = 26;
+    const knobH = 18;
+    const glow = ctx.createRadialGradient(playX, railY, 0, playX, railY, 30);
+    glow.addColorStop(0, 'rgba(255,122,217,.32)');
+    glow.addColorStop(1, 'rgba(255,122,217,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(playX - 30, railY - 28, 60, 56);
+
+    const chrome = ctx.createLinearGradient(0, railY - knobH / 2, 0, railY + knobH / 2);
+    chrome.addColorStop(0, '#fff8ee');
+    chrome.addColorStop(.38, '#ffd3ea');
+    chrome.addColorStop(.62, '#a9c8ff');
+    chrome.addColorStop(1, '#6e5a8f');
+    roundRect(ctx, playX - knobW / 2, railY - knobH / 2, knobW, knobH, 4);
+    ctx.fillStyle = chrome;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.55)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(45,24,62,.35)';
+    ctx.fillRect(playX - knobW / 2 + 5, railY - .5, knobW - 10, 1);
+
+    // 气泡与星尘
+    if (state.playing) {
+      s.emitAcc = (s.emitAcc || 0) + dt * 16;
+      while (s.emitAcc >= 1) {
+        s.emitAcc -= 1;
+        s.parts.push({
+          x: Math.random() * Math.max(1, playX),
+          y: railY - 4,
+          vx: (Math.random() - .5) * 6,
+          vy: -8 - Math.random() * 16,
+          age: 0,
+          life: .8 + Math.random() * 1.0,
+          r: .8 + Math.random() * 1.6,
+          star: Math.random() < .16,
+        });
+      }
+    }
+    if (s.parts.length > 60) s.parts.splice(0, s.parts.length - 60);
+    for (let i = s.parts.length - 1; i >= 0; i--) {
+      const p = s.parts[i];
+      p.age += dt;
+      if (p.age >= p.life) {
+        s.parts.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      const a = 1 - p.age / p.life;
+      if (p.star) {
+        ctx.strokeStyle = `rgba(255,242,216,${a * .75})`;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(p.x - 2, p.y);
+        ctx.lineTo(p.x + 2, p.y);
+        ctx.moveTo(p.x, p.y - 2);
+        ctx.lineTo(p.x, p.y + 2);
+        ctx.stroke();
+      } else {
+        dot(ctx, p.x, p.y, p.r * (.5 + a * .5), `rgba(255,220,240,${a * .55})`);
+      }
+    }
+
+    ctx.restore();
+    drawGuide(ctx, s, W, H, railY, 'rgba(255,220,240,.45)');
+  }
+
+  // -------------------------------------------------------------------
+  // wiring
+  // -------------------------------------------------------------------
+  const DRAWERS = { ink: drawInk, cyber: drawCyber, dj: drawDj, vapor: drawVapor };
+
+  function bindSeek(surface) {
+    const { el, tip } = surface;
+    const ratioAt = (event) => {
+      const rect = el.getBoundingClientRect();
+      return clamp((event.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    };
+    const showTip = (event) => {
+      const rect = el.getBoundingClientRect();
+      const ratio = surface.hoverRatio == null ? ratioAt(event) : surface.hoverRatio;
+      tip.textContent = fmt(ratio * DURATION);
+      const x = clamp(ratio * rect.width, 26, rect.width - 26);
+      tip.style.left = `${x}px`;
+      tip.classList.add('show');
+    };
+
+    el.addEventListener('pointerenter', (event) => {
+      surface.hovering = true;
+      surface.hoverRatio = ratioAt(event);
+      showTip(event);
+    });
+    el.addEventListener('pointerleave', () => {
+      surface.hovering = false;
+      surface.hoverRatio = null;
+      tip.classList.remove('show');
+    });
+    el.addEventListener('pointermove', (event) => {
+      surface.hoverRatio = ratioAt(event);
+      if (state.dragging) state.ratio = surface.hoverRatio;
+      showTip(event);
+    });
+    el.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      try { el.setPointerCapture(event.pointerId); } catch (_) {}
+      state.dragging = true;
+      state.ratio = ratioAt(event);
+      surface.hoverRatio = state.ratio;
+      showTip(event);
+    });
+    el.addEventListener('pointerup', (event) => {
+      state.dragging = false;
+      try { el.releasePointerCapture(event.pointerId); } catch (_) {}
+    });
+    el.addEventListener('pointercancel', () => {
+      state.dragging = false;
+    });
+  }
+
+  function togglePlay() {
+    state.playing = !state.playing;
+    document.body.classList.toggle('is-playing', state.playing);
+    const label = document.getElementById('play-label');
+    if (label) label.textContent = state.playing ? '暂停' : '播放';
+  }
+
+  function wire() {
+    document.querySelectorAll('.viz').forEach((el) => {
+      const canvas = el.querySelector('canvas');
+      const surface = {
+        el,
+        canvas,
+        ctx: canvas.getContext('2d'),
+        kind: el.dataset.kind,
+        tip: el.querySelector('.seek-tip'),
+        hovering: false,
+        hoverRatio: null,
+        energy: 0,
+        heights: null,
+        n: 0,
+        parts: [],
+        emitAcc: 0,
+      };
+      surfaces.push(surface);
+      bindSeek(surface);
+      new ResizeObserver(() => fit(canvas)).observe(canvas);
+      fit(canvas);
+    });
+
+    document.querySelectorAll('.play-btn, #play-btn').forEach((button) => {
+      button.addEventListener('click', togglePlay);
+    });
+
+    document.querySelectorAll('[data-speed]').forEach((button) => {
+      button.addEventListener('click', () => {
+        state.speed = Number(button.dataset.speed);
+        document.querySelectorAll('[data-speed]').forEach((other) => {
+          other.setAttribute('aria-pressed', String(other === button));
+        });
+      });
+    });
+
+    window.addEventListener('pointerup', () => { state.dragging = false; });
+
+    window.addEventListener('keydown', (event) => {
+      if (event.code === 'Space') {
+        event.preventDefault();
+        togglePlay();
+      } else if (event.code === 'ArrowRight') {
+        state.ratio = clamp(state.ratio + 5 / DURATION, 0, 1);
+      } else if (event.code === 'ArrowLeft') {
+        state.ratio = clamp(state.ratio - 5 / DURATION, 0, 1);
+      }
+    });
+  }
+
+  function updateMeters() {
+    const t = state.music;
+    const beat = beatPulse(t);
+    document.querySelectorAll('.vu-fill').forEach((el) => {
+      const au = el.dataset.au;
+      let level;
+      if (au === 'cyber-l') level = .28 + .55 * beat + .12 * Math.sin(t * 6.3);
+      else if (au === 'cyber-r') level = .30 + .50 * beat + .10 * Math.sin(t * 4.7 + 1.3);
+      else if (au === 'dj-l') level = .35 + .55 * beat + .10 * Math.sin(t * 5.1);
+      else level = .32 + .60 * beat + .10 * Math.sin(t * 6.7 + 1.4);
+      if (!state.playing) level *= .28;
+      el.style.transform = `scaleY(${clamp(level, .04, 1)})`;
+    });
+    const drop = document.querySelector('.drop-led');
+    if (drop) drop.classList.toggle('hot', state.playing && beat > .35);
+  }
+
+  let last = performance.now();
+  function tick(now) {
+    const dt = Math.min(.05, Math.max(.0005, (now - last) / 1000));
+    last = now;
+
+    if (state.playing && !state.dragging) {
+      state.ratio += (dt * state.speed) / DURATION;
+      if (state.ratio >= 1) state.ratio = 0;
+      state.music += dt;
+    }
+
+    for (const surface of surfaces) {
+      const canvas = surface.canvas;
+      fit(canvas);
+      const W = canvas._w;
+      const H = canvas._h;
+      const dpr = canvas._dpr || 1;
+      if (W < 8 || H < 4) continue;
+      const ctx = surface.ctx;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      const draw = DRAWERS[surface.kind];
+      if (draw) draw(surface, ctx, W, H, dt);
+    }
+
+    const label = fmt(state.ratio * DURATION);
+    document.querySelectorAll('.time-cur').forEach((el) => {
+      if (el.textContent !== label) el.textContent = label;
+    });
+    updateMeters();
+
+    requestAnimationFrame(tick);
+  }
+
+  wire();
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>

@@ -88,6 +88,7 @@ pub enum PageEvent {
     RenamePlaylist(String),
     DeletePlaylist(String),
     ThemeChanged(ThemeMode),
+    PlayerThemeChanged(crate::services::config::PlayerTheme),
     LanguageChanged,
     OnlinePreferencesChanged,
     LoginRequested,

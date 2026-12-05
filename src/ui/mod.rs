@@ -4,6 +4,7 @@ pub mod icons;
 pub mod lyrics_panel;
 pub mod menu;
 pub mod play_controls;
+pub mod player_theme;
 pub mod queue_panel;
 pub mod strings;
 pub mod theme;

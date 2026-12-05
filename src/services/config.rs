@@ -16,6 +16,8 @@ const DEFAULT_CONFIG: &str = include_str!("../../config.toml.example");
 pub struct ClientConfig {
     pub language: LanguagePreference,
     pub theme: ThemePreference,
+    /// Visual style of the main and floating player areas.
+    pub player_theme: PlayerTheme,
     pub online: OnlineConfig,
     pub playback: PlaybackConfig,
     pub window: WindowConfig,
@@ -44,6 +46,37 @@ impl ThemePreference {
             Self::Light => "light",
             Self::Dark => "dark",
         }
+    }
+}
+
+/// Visual style of the player area. `Classic` keeps the compact 88px bar;
+/// the other variants replace the whole bottom area with a themed stage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayerTheme {
+    Classic,
+    Ink,
+    #[default]
+    Cyber,
+    Dj,
+    Vapor,
+}
+
+impl PlayerTheme {
+    pub const ALL: [Self; 5] = [Self::Classic, Self::Ink, Self::Cyber, Self::Dj, Self::Vapor];
+
+    pub const fn config_value(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Ink => "ink",
+            Self::Cyber => "cyber",
+            Self::Dj => "dj",
+            Self::Vapor => "vapor",
+        }
+    }
+
+    pub const fn is_themed(self) -> bool {
+        !matches!(self, Self::Classic)
     }
 }
 
@@ -219,6 +252,18 @@ impl LoadedClientConfig {
             .parse::<toml_edit::DocumentMut>()
             .with_context(|| format!("invalid client config {}", self.path.display()))?;
         document["theme"] = toml_edit::value(preference.config_value());
+        crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
+            .with_context(|| format!("failed to save client config {}", self.path.display()))
+    }
+
+    /// Persists the player-area style without rewriting the rest of the file.
+    pub fn save_player_theme(&self, theme: PlayerTheme) -> Result<()> {
+        let contents = fs::read_to_string(&self.path)
+            .with_context(|| format!("failed to read client config {}", self.path.display()))?;
+        let mut document = contents
+            .parse::<toml_edit::DocumentMut>()
+            .with_context(|| format!("invalid client config {}", self.path.display()))?;
+        document["player_theme"] = toml_edit::value(theme.config_value());
         crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
             .with_context(|| format!("failed to save client config {}", self.path.display()))
     }

@@ -18,7 +18,7 @@ use crate::{
     i18n::{self, LanguagePreference, tr},
     runtime::Tokio,
     services::{
-        config::{LoadedClientConfig, ThemePreference},
+        config::{LoadedClientConfig, PlayerTheme, ThemePreference},
         online::{self, Quality},
     },
     ui::{icons::IconName, theme, widgets},
@@ -27,6 +27,7 @@ use crate::{
 pub struct SettingsPage {
     services: Services,
     theme: ThemePreference,
+    player_theme: PlayerTheme,
     language: LanguagePreference,
     hide_unplayable_vip: bool,
     quality: Quality,
@@ -59,6 +60,9 @@ impl SettingsPage {
         let page = Self {
             services,
             theme: config.as_ref().map_or_default(|config| config.config.theme),
+            player_theme: config
+                .as_ref()
+                .map_or_default(|config| config.config.player_theme),
             language: config
                 .as_ref()
                 .map_or_default(|config| config.config.language),
@@ -230,6 +234,88 @@ impl Render for SettingsPage {
                     ThemePreference::Auto,
                     &p,
                 ))
+                .into_any_element(),
+        );
+
+        let player_theme = self.player_theme;
+        let player_theme_chip = |id: &'static str,
+                                 label: &'static str,
+                                 value: PlayerTheme,
+                                 p: &dtk_gpui::theme::Palette|
+         -> AnyElement {
+            let config = config.clone();
+            let services = services.clone();
+            let page = page.clone();
+            widgets::chip(id, label, player_theme == value, p, move |_, _, cx| {
+                if let Err(error) = config.save_player_theme(value) {
+                    crate::ui::feedback::error(error.to_string(), cx);
+                    return;
+                }
+                if let Some(mut loaded) = cx.try_global::<LoadedClientConfig>().cloned() {
+                    loaded.config.player_theme = value;
+                    cx.set_global(loaded);
+                }
+                let _ = page.update(cx, |page, cx| {
+                    page.player_theme = value;
+                    cx.notify();
+                });
+                services.request(PageEvent::PlayerThemeChanged(value), cx);
+            })
+            .into_any_element()
+        };
+
+        let player_theme_card = self.card(
+            &p,
+            tr("Player area", "播放区"),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(player_theme_chip(
+                            "player-theme-classic",
+                            tr("Classic", "经典"),
+                            PlayerTheme::Classic,
+                            &p,
+                        ))
+                        .child(player_theme_chip(
+                            "player-theme-ink",
+                            tr("Ink wash", "水墨"),
+                            PlayerTheme::Ink,
+                            &p,
+                        ))
+                        .child(player_theme_chip(
+                            "player-theme-cyber",
+                            tr("Neon pulse", "赛博"),
+                            PlayerTheme::Cyber,
+                            &p,
+                        ))
+                        .child(player_theme_chip(
+                            "player-theme-dj",
+                            tr("Club", "夜店"),
+                            PlayerTheme::Dj,
+                            &p,
+                        ))
+                        .child(player_theme_chip(
+                            "player-theme-vapor",
+                            tr("Vaporwave", "蒸汽波"),
+                            PlayerTheme::Vapor,
+                            &p,
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::muted(&p))
+                        .child(tr(
+                            "The main player and the floating mini player share this style. Classic keeps the compact 88px bar.",
+                            "主播放区与浮动迷你播放器共用这套风格；经典模式保留原来的 88px 播放条。",
+                        )),
+                )
                 .into_any_element(),
         );
 
@@ -780,6 +866,7 @@ impl Render for SettingsPage {
                             )),
                     )
                     .child(theme_card)
+                    .child(player_theme_card)
                     .child(language_card)
                     .child(playback_card)
                     .child(mini_player_card)

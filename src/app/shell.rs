@@ -21,6 +21,7 @@ use crate::{
     app::{
         ThemeMode,
         pages::{PageEvent, PageHost},
+        player_area::PlayerArea,
     },
     domain::Page,
     i18n::tr,
@@ -55,6 +56,7 @@ pub struct Shell {
     pub playlists: Entity<PlaylistStore>,
     pub imports: Entity<ImportManager>,
     pub theme_mode: ThemeMode,
+    player_area: Entity<PlayerArea>,
     sidebar_visible: bool,
     panel: Panel,
     menu_open: bool,
@@ -218,12 +220,18 @@ impl Shell {
         })
         .detach();
 
+        // The themed player area paints itself every frame; keep it in its own
+        // entity so the shell (sidebar, pages, panels) is not re-rendered.
+        let shell_weak = cx.entity().downgrade();
+        let player_area = cx.new(|cx| PlayerArea::new(window, cx, playback.clone(), shell_weak));
+
         let shell = Self {
             playback,
             content,
             playlists,
             imports,
             theme_mode,
+            player_area,
             sidebar_visible: true,
             panel: Panel::None,
             menu_open: false,
@@ -345,6 +353,11 @@ impl Shell {
             PageEvent::RenamePlaylist(id) => self.open_rename_playlist(id, cx),
             PageEvent::DeletePlaylist(id) => self.confirm_delete_playlist(id, cx),
             PageEvent::ThemeChanged(mode) => self.apply_theme_mode(mode, cx),
+            PageEvent::PlayerThemeChanged(_) => {
+                self.volume_open = false;
+                self.player_area.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            }
             PageEvent::LanguageChanged => cx.refresh_windows(),
             PageEvent::OnlinePreferencesChanged => {
                 self.content
@@ -503,7 +516,7 @@ impl Shell {
         task.detach();
     }
 
-    fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.panel = if self.panel == panel {
             Panel::None
         } else {
@@ -512,7 +525,22 @@ impl Shell {
         cx.notify();
     }
 
-    fn enter_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens or closes the vertical volume popover above the player area.
+    pub(crate) fn toggle_volume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.volume_open = !self.volume_open;
+        if self.volume_open {
+            let volume = self.playback.read(cx).snapshot.volume as f32;
+            if (self.volume.read(cx).value().start() - volume).abs() > 0.0005 {
+                self.volume_sync = volume;
+                self.volume.update(cx, |slider, cx| {
+                    slider.set_value(volume, window, cx);
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn enter_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(handle) = self.mini_window {
             if handle
                 .update(cx, |_, window, _| window.activate_window())
@@ -544,7 +572,7 @@ impl Shell {
         }
     }
 
-    fn render_volume_popover(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_volume_popover(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.dtk_palette().clone();
         let snapshot = self.playback.read(cx).snapshot.clone();
         let percent = (snapshot.volume.clamp(0., 1.) * 100.).round() as i32;
@@ -556,6 +584,18 @@ impl Shell {
         };
         let hover = theme::hover_background(&p);
         let dismiss = cx.entity().downgrade();
+        let themed = cx
+            .try_global::<crate::services::config::LoadedClientConfig>()
+            .is_some_and(|config| config.config.player_theme.is_themed());
+        let compact = window.bounds().size.width.as_f32() < 950.;
+        let (popover_right, popover_bottom) = if themed {
+            (
+                if compact { 33. } else { 183. },
+                crate::ui::player_theme::STAGE_HEIGHT + 10.,
+            )
+        } else {
+            (25., theme::PLAYER_BAR_HEIGHT + 10.)
+        };
         div()
             .id("romus-volume-layer")
             .absolute()
@@ -575,8 +615,8 @@ impl Shell {
             .child(
                 div()
                     .absolute()
-                    .right(px(104.))
-                    .bottom(px(theme::PLAYER_BAR_HEIGHT + 10.))
+                    .right(px(popover_right))
+                    .bottom(px(popover_bottom))
                     .w(px(56.))
                     .p(px(8.))
                     .rounded(px(10.))
@@ -2011,7 +2051,15 @@ impl Render for Shell {
         let p = cx.dtk_palette().clone();
         let titlebar = self.render_titlebar(window, cx);
         let sidebar = self.render_sidebar(cx);
-        let player_bar = self.render_player_bar(window, cx);
+        let player_theme = cx
+            .try_global::<crate::services::config::LoadedClientConfig>()
+            .map(|config| config.config.player_theme)
+            .unwrap_or_default();
+        let player: AnyElement = if player_theme.is_themed() {
+            self.player_area.clone().into_any_element()
+        } else {
+            self.render_player_bar(window, cx)
+        };
         let content = self.content.clone();
         let queue = self.render_queue_panel(cx);
         let lyrics = self.render_lyrics_panel(cx);
@@ -2020,26 +2068,25 @@ impl Render for Shell {
             .flex_1()
             .min_h_0()
             .flex()
-            .flex_row()
-            .when(self.sidebar_visible, |body| {
-                body.child(sidebar).child(widgets::vertical_divider(&p))
-            })
+            .flex_col()
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
                     .min_h_0()
                     .flex()
-                    .flex_col()
-                    .child(div().flex_1().min_h_0().child(content))
-                    .child(player_bar),
+                    .flex_row()
+                    .when(self.sidebar_visible, |row| {
+                        row.child(sidebar).child(widgets::vertical_divider(&p))
+                    })
+                    .child(div().flex_1().min_w_0().min_h_0().child(content))
+                    .when(self.panel == Panel::Queue, |row| {
+                        row.child(widgets::vertical_divider(&p)).child(queue)
+                    })
+                    .when(self.panel == Panel::Lyrics, |row| {
+                        row.child(widgets::vertical_divider(&p)).child(lyrics)
+                    }),
             )
-            .when(self.panel == Panel::Queue, |body| {
-                body.child(widgets::vertical_divider(&p)).child(queue)
-            })
-            .when(self.panel == Panel::Lyrics, |body| {
-                body.child(widgets::vertical_divider(&p)).child(lyrics)
-            });
+            .child(player);
 
         let mut root = div()
             .id("romus-root")
@@ -2081,7 +2128,7 @@ impl Render for Shell {
             root = root.child(login);
         }
         if self.volume_open {
-            root = root.child(self.render_volume_popover(cx));
+            root = root.child(self.render_volume_popover(window, cx));
         }
         root.child(menu::layer(cx))
     }

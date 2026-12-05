@@ -4,26 +4,39 @@
 //! mini player closes the main window while the `Shell` entity stays alive so
 //! playback and page state survive, and the cover restores the main window.
 
-use std::time::Duration;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use dtk_gpui::theme::{ActiveDtkTheme, Palette};
 use dtk_gpui::widgets::Slider as DtkSlider;
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, SharedString, Stateful, Styled, Task, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, bounds,
-    div, point, prelude::*, px, size,
+    AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, Hsla, Image,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render,
+    Rgba, SharedString, Stateful, Styled, Task, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowKind, WindowOptions, bounds, div, point, prelude::*, px, size,
 };
 
 use crate::{
     i18n::tr,
-    services::config::LoadedClientConfig,
+    services::config::{LoadedClientConfig, PlayerTheme},
     state::PlaybackController,
-    ui::{cover, icons::IconName, strings, theme, widgets},
+    ui::{
+        cover,
+        icons::IconName,
+        player_theme::{self, ProgressVisual, Style},
+        strings, theme, widgets,
+    },
 };
 
-use super::shell::Shell;
+use super::{
+    player_area::{compact_play_button, themed_icon_button},
+    shell::Shell,
+};
 
 pub const MINI_WIDTH: f32 = 460.;
 pub const MINI_HEIGHT: f32 = 112.;
@@ -39,6 +52,11 @@ pub struct MiniPlayer {
     cover_hovered: bool,
     pending_bounds: Bounds<Pixels>,
     bounds_save_task: Option<Task<()>>,
+    started: Instant,
+    last_tick: f32,
+    visual: Rc<RefCell<ProgressVisual>>,
+    progress_bounds: Rc<Cell<Bounds<Pixels>>>,
+    hover_ratio: Rc<Cell<f32>>,
 }
 
 impl Render for MiniPlayer {
@@ -92,7 +110,7 @@ impl Render for MiniPlayer {
             .as_ref()
             .map(|artwork| artwork.image.clone());
         let playing = snapshot.is_playing();
-        let elapsed = theme::format_duration(shown_position);
+        let elapsed_label = theme::format_duration(shown_position);
         let remaining = theme::format_duration(
             duration
                 .map(|duration| duration.saturating_sub(shown_position))
@@ -103,33 +121,68 @@ impl Render for MiniPlayer {
             .map(|config| config.config.mini_player.opacity)
             .unwrap_or(0.7)
             .clamp(0.4, 1.0);
+        let drawn_theme = cx
+            .try_global::<LoadedClientConfig>()
+            .map(|config| config.config.player_theme)
+            .unwrap_or_default();
+        let style = player_theme::style(drawn_theme);
+        let themed = drawn_theme.is_themed();
+        let font = player_theme::font_family(drawn_theme);
+        let now = self.started.elapsed().as_secs_f32();
+        let dt = (now - self.last_tick).clamp(0.001, 0.05);
+        self.last_tick = now;
+        let reduce_motion = cx.reduce_motion();
+        let muted_color: Hsla = if themed {
+            style.muted.into()
+        } else {
+            theme::muted(&p)
+        };
+        let title_color: Hsla = if themed {
+            style.title.into()
+        } else {
+            theme::title(&p)
+        };
+
+        let cover_radius = match drawn_theme {
+            PlayerTheme::Ink | PlayerTheme::Dj => 37.,
+            PlayerTheme::Cyber => 4.,
+            PlayerTheme::Vapor => 5.,
+            PlayerTheme::Classic => 10.,
+        };
 
         let cover_element = div()
             .id("mini-cover")
             .relative()
             .size(px(74.))
             .flex_none()
-            .rounded(px(10.))
+            .rounded(px(cover_radius))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.start_window_move();
                 cx.stop_propagation();
             })
-            .on_hover(cx.listener(|player, hovered, _, cx| {
+            .on_hover(cx.listener(|player, hovered: &bool, _, cx| {
                 if player.cover_hovered != *hovered {
                     player.cover_hovered = *hovered;
                     cx.notify();
                 }
             }))
             .on_click(cx.listener(|player, _, window, cx| player.restore(window, cx)))
-            .child(cover::cover(artwork.as_ref(), 74., 10., &p))
+            .child(mini_cover(
+                drawn_theme,
+                artwork.as_ref(),
+                74.,
+                cover_radius,
+                &p,
+                &style,
+            ))
             .when(self.cover_hovered, |cover_element| {
                 cover_element.child(
                     div()
                         .id("mini-cover-overlay")
                         .absolute()
                         .inset_0()
-                        .rounded(px(10.))
+                        .rounded(px(cover_radius))
                         .bg(gpui_kit::rgba(0x00000080))
                         .flex()
                         .items_center()
@@ -161,6 +214,77 @@ impl Render for MiniPlayer {
                 )
             });
 
+        let shown_ratio = if self.seek_task.is_some() {
+            self.progress.read(cx).value().start().clamp(0., 1.)
+        } else {
+            ratio
+        };
+        let progress_surface: AnyElement = if themed {
+            let visual = self.visual.clone();
+            let bounds_cell = self.progress_bounds.clone();
+            let hover_cell = self.hover_ratio.clone();
+            div()
+                .id("mini-progress")
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h(px(16.))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|player, event: &MouseDownEvent, window, cx| {
+                        player.seek_at(event.position, window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_move(cx.listener(|player, event: &MouseMoveEvent, window, cx| {
+                    if event.dragging() {
+                        player.seek_at(event.position, window, cx);
+                    } else {
+                        player.update_hover(event.position.x);
+                    }
+                    cx.notify();
+                }))
+                .on_hover(cx.listener(|player, hovered: &bool, _, cx| {
+                    if !*hovered {
+                        player.hover_ratio.set(-1.);
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    gpui_kit::canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            bounds_cell.set(bounds);
+                            let hover = match hover_cell.get() {
+                                value if value >= 0. => Some(value),
+                                _ => None,
+                            };
+                            let mut visual = visual.borrow_mut();
+                            player_theme::paint_mini_progress(
+                                drawn_theme,
+                                window,
+                                bounds,
+                                &mut visual,
+                                shown_ratio,
+                                dt,
+                                playing,
+                                hover,
+                            );
+                        },
+                    )
+                    .size_full(),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(DtkSlider::new(&self.progress).length(128.))
+                .into_any_element()
+        };
+
         let progress_row = div()
             .flex()
             .items_center()
@@ -170,22 +294,26 @@ impl Render for MiniPlayer {
                     .w(px(30.))
                     .flex_none()
                     .text_size(px(10.))
-                    .text_color(theme::muted(&p))
-                    .child(elapsed),
+                    .font_family(if themed {
+                        player_theme::mono_family()
+                    } else {
+                        "Noto Sans CJK SC"
+                    })
+                    .text_color(muted_color)
+                    .child(elapsed_label),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(DtkSlider::new(&self.progress).length(128.)),
-            )
+            .child(progress_surface)
             .child(
                 div()
                     .w(px(30.))
                     .flex_none()
                     .text_size(px(10.))
-                    .text_color(theme::muted(&p))
+                    .font_family(if themed {
+                        player_theme::mono_family()
+                    } else {
+                        "Noto Sans CJK SC"
+                    })
+                    .text_color(muted_color)
                     .text_align(gpui_kit::TextAlign::Right)
                     .child(remaining),
             );
@@ -200,96 +328,186 @@ impl Render for MiniPlayer {
                 div()
                     .w_full()
                     .truncate()
-                    .text_size(px(13.))
+                    .text_size(px(if themed { 13.5 } else { 13. }))
+                    .font_family(if themed { font } else { "Noto Sans CJK SC" })
                     .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .text_color(theme::title(&p))
+                    .when(matches!(drawn_theme, PlayerTheme::Vapor), |title| {
+                        title.italic()
+                    })
+                    .text_color(title_color)
                     .child(title),
             )
             .child(
                 div()
                     .w_full()
                     .truncate()
-                    .text_size(px(11.))
-                    .text_color(theme::muted(&p))
+                    .text_size(px(if themed { 10. } else { 11. }))
+                    .font_family(if themed {
+                        player_theme::mono_family()
+                    } else {
+                        "Noto Sans CJK SC"
+                    })
+                    .text_color(muted_color)
                     .child(subtitle),
             )
             .child(progress_row);
 
         let playback = self.playback.clone();
         let hover = theme::hover_background(&p);
-        let pin_button = div()
-            .id("mini-pin")
-            .size(px(30.))
-            .flex_none()
-            .rounded(px(6.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(move |button| button.bg(hover))
-            .on_click(cx.listener(|player, _, window, cx| player.toggle_pin(window, cx)))
-            .child(crate::ui::icons::icon(
-                if self.pinned {
-                    IconName::Pin
-                } else {
-                    IconName::PinOff
-                },
-                15.,
-                if self.pinned {
-                    theme::accent(&p)
-                } else {
-                    theme::muted(&p)
-                },
-            ));
-        let transport = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(mini_icon_button(
-                "mini-prev",
-                IconName::SkipBack,
-                true,
-                &p,
-                {
-                    let playback = playback.clone();
-                    move |_, _, cx| {
-                        playback.update(cx, |playback, cx| playback.skip_previous(cx));
-                    }
-                },
-            ))
-            .child(widgets::transport_button(
-                "mini-toggle",
-                if playing {
-                    IconName::Pause
-                } else {
-                    IconName::Play
-                },
-                40.,
-                &p,
-                move |_, _, cx| {
+        let transport: AnyElement = if themed {
+            let previous_action = {
+                let playback = self.playback.clone();
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    playback.update(cx, |playback, cx| playback.skip_previous(cx));
+                }
+            };
+            let next_action = {
+                let playback = self.playback.clone();
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    playback.update(cx, |playback, cx| playback.skip_next(cx));
+                }
+            };
+            let toggle_action = {
+                let playback = self.playback.clone();
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                     playback.update(cx, |playback, cx| playback.toggle_playback(cx));
-                },
-            ))
-            .child(mini_icon_button(
-                "mini-next",
-                IconName::SkipForward,
-                true,
-                &p,
-                {
-                    let playback = self.playback.clone();
+                }
+            };
+            let pin_action = {
+                let player = cx.entity().downgrade();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    let _ = player.update(cx, |player, cx| player.toggle_pin(window, cx));
+                }
+            };
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(themed_icon_button(
+                    "mini-prev",
+                    IconName::SkipBack,
+                    false,
+                    drawn_theme,
+                    style,
+                    24.,
+                    12.,
+                    previous_action,
+                ))
+                .child(compact_play_button(
+                    "mini-toggle",
+                    drawn_theme,
+                    style,
+                    playing,
+                    toggle_action,
+                ))
+                .child(themed_icon_button(
+                    "mini-next",
+                    IconName::SkipForward,
+                    false,
+                    drawn_theme,
+                    style,
+                    24.,
+                    12.,
+                    next_action,
+                ))
+                .child(themed_icon_button(
+                    "mini-pin-themed",
+                    if self.pinned {
+                        IconName::Pin
+                    } else {
+                        IconName::PinOff
+                    },
+                    self.pinned,
+                    drawn_theme,
+                    style,
+                    24.,
+                    12.,
+                    pin_action,
+                ))
+                .into_any_element()
+        } else {
+            let pin_button = div()
+                .id("mini-pin")
+                .size(px(30.))
+                .flex_none()
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |button| button.bg(hover))
+                .on_click(cx.listener(|player, _, window, cx| player.toggle_pin(window, cx)))
+                .child(crate::ui::icons::icon(
+                    if self.pinned {
+                        IconName::Pin
+                    } else {
+                        IconName::PinOff
+                    },
+                    15.,
+                    if self.pinned {
+                        theme::accent(&p)
+                    } else {
+                        theme::muted(&p)
+                    },
+                ));
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(mini_icon_button(
+                    "mini-prev",
+                    IconName::SkipBack,
+                    true,
+                    &p,
+                    {
+                        let playback = playback.clone();
+                        move |_, _, cx| {
+                            playback.update(cx, |playback, cx| playback.skip_previous(cx));
+                        }
+                    },
+                ))
+                .child(widgets::transport_button(
+                    "mini-toggle",
+                    if playing {
+                        IconName::Pause
+                    } else {
+                        IconName::Play
+                    },
+                    40.,
+                    &p,
                     move |_, _, cx| {
-                        playback.update(cx, |playback, cx| playback.skip_next(cx));
-                    }
-                },
-            ))
-            .child(pin_button);
+                        playback.update(cx, |playback, cx| playback.toggle_playback(cx));
+                    },
+                ))
+                .child(mini_icon_button(
+                    "mini-next",
+                    IconName::SkipForward,
+                    true,
+                    &p,
+                    {
+                        let playback = self.playback.clone();
+                        move |_, _, cx| {
+                            playback.update(cx, |playback, cx| playback.skip_next(cx));
+                        }
+                    },
+                ))
+                .child(pin_button)
+                .into_any_element()
+        };
 
         let mut background = p.window().to_hsla();
-        background.a = opacity;
-
-        div()
+        background.a = if themed { 0. } else { opacity };
+        let card_border: Hsla = if themed {
+            style.border.into()
+        } else {
+            theme::separator(&p)
+        };
+        let bg_started = self.started;
+        let view = div()
             .size_full()
             .p(px(8.))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
@@ -299,13 +517,36 @@ impl Render for MiniPlayer {
                     .size_full()
                     .rounded(px(14.))
                     .border_1()
-                    .border_color(theme::separator(&p))
+                    .border_color(card_border)
                     .bg(background)
                     .overflow_hidden()
-                    .px(px(12.))
+                    .when(themed, |card| {
+                        card.child(
+                            gpui_kit::canvas(
+                                |_, _, _| {},
+                                move |bounds, _, window, _| {
+                                    player_theme::paint_mini_background(
+                                        drawn_theme,
+                                        window,
+                                        bounds,
+                                        if reduce_motion {
+                                            2.4
+                                        } else {
+                                            bg_started.elapsed().as_secs_f32()
+                                        },
+                                        playing,
+                                        opacity,
+                                    );
+                                },
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                    })
+                    .px(px(if themed { 9. } else { 12. }))
                     .flex()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(px(8.))
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.start_window_move();
                         cx.stop_propagation();
@@ -313,11 +554,36 @@ impl Render for MiniPlayer {
                     .child(cover_element)
                     .child(meta)
                     .child(transport),
-            )
+            );
+        if window.is_window_active() && !reduce_motion {
+            window.request_animation_frame();
+        }
+        view
     }
 }
 
 impl MiniPlayer {
+    fn seek_at(&self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let bounds = self.progress_bounds.get();
+        let width = bounds.size.width.as_f32();
+        if width <= 1. {
+            return;
+        }
+        let ratio = ((position.x - bounds.origin.x).as_f32() / width).clamp(0., 1.);
+        self.hover_ratio.set(ratio);
+        self.progress
+            .update(cx, |slider, cx| slider.set_value(ratio, window, cx));
+    }
+
+    fn update_hover(&self, x: Pixels) {
+        let bounds = self.progress_bounds.get();
+        let width = bounds.size.width.as_f32();
+        if width > 1. {
+            self.hover_ratio
+                .set(((x - bounds.origin.x).as_f32() / width).clamp(0., 1.));
+        }
+    }
+
     fn schedule_bounds_save(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         if self.pending_bounds == bounds {
             return;
@@ -344,10 +610,9 @@ impl MiniPlayer {
             return;
         }
         let config = cx.global_mut::<LoadedClientConfig>();
-        if let Err(error) = config.save_mini_player_position(
-            bounds.origin.x.as_f32(),
-            bounds.origin.y.as_f32(),
-        ) {
+        if let Err(error) =
+            config.save_mini_player_position(bounds.origin.x.as_f32(), bounds.origin.y.as_f32())
+        {
             log::warn!("unable to save the mini player position: {error:#}");
         }
     }
@@ -388,6 +653,75 @@ impl MiniPlayer {
                 );
             }
         }
+    }
+}
+
+fn mini_cover(
+    theme: PlayerTheme,
+    artwork: Option<&Arc<Image>>,
+    size: f32,
+    radius: f32,
+    p: &Palette,
+    style: &Style,
+) -> AnyElement {
+    match theme {
+        PlayerTheme::Classic => cover::cover(artwork, size, radius, p),
+        PlayerTheme::Ink => div()
+            .size(px(size))
+            .rounded_full()
+            .border_2()
+            .border_color(Hsla::from(Rgba {
+                a: 0.55,
+                ..style.accent2
+            }))
+            .p(px(3.))
+            .child(cover::cover(artwork, size - 10., (size - 10.) / 2., p))
+            .into_any_element(),
+        PlayerTheme::Cyber => div()
+            .size(px(size))
+            .border_1()
+            .border_color(Hsla::from(Rgba {
+                a: 0.55,
+                ..style.accent
+            }))
+            .p(px(2.))
+            .child(cover::cover(artwork, size - 4., 2., p))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(8.))
+                    .right(px(8.))
+                    .bottom(px(5.))
+                    .h(px(2.))
+                    .bg(Hsla::from(style.accent2)),
+            )
+            .into_any_element(),
+        PlayerTheme::Dj => div()
+            .size(px(size))
+            .rounded_full()
+            .bg(Hsla::from(Rgba {
+                r: 0.04,
+                g: 0.04,
+                b: 0.05,
+                a: 1.,
+            }))
+            .border_1()
+            .border_color(Hsla::from(Rgba {
+                a: 0.35,
+                ..style.accent
+            }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(cover::cover(artwork, size - 14., (size - 14.) / 2., p))
+            .into_any_element(),
+        PlayerTheme::Vapor => div()
+            .size(px(size))
+            .rounded(px(7.))
+            .bg(Hsla::from(style.accent))
+            .p(px(2.))
+            .child(cover::cover(artwork, size - 4., 5., p))
+            .into_any_element(),
     }
 }
 
@@ -601,11 +935,18 @@ pub fn open(
                     cover_hovered: false,
                     pending_bounds: window.window_bounds().get_bounds(),
                     bounds_save_task: None,
+                    started: Instant::now(),
+                    last_tick: 0.,
+                    visual: Rc::new(RefCell::new(ProgressVisual::default())),
+                    progress_bounds: Rc::new(Cell::new(Bounds::default())),
+                    hover_ratio: Rc::new(Cell::new(-1.)),
                 };
                 cx.observe_window_bounds(window, |player, window, cx| {
                     player.schedule_bounds_save(window.window_bounds().get_bounds(), cx);
                 })
                 .detach();
+                cx.observe_window_activation(window, |_, _, cx| cx.notify())
+                    .detach();
                 player
             })
         },
@@ -658,8 +999,16 @@ fn clamp_mini_bounds(candidate: Bounds<Pixels>, cx: &App) -> Option<Bounds<Pixel
         }
         return Some(bounds(
             point(
-                px(if max_x >= min_x { x.clamp(min_x, max_x) } else { min_x }),
-                px(if max_y >= min_y { y.clamp(min_y, max_y) } else { min_y }),
+                px(if max_x >= min_x {
+                    x.clamp(min_x, max_x)
+                } else {
+                    min_x
+                }),
+                px(if max_y >= min_y {
+                    y.clamp(min_y, max_y)
+                } else {
+                    min_y
+                }),
             ),
             size,
         ));

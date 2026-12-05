@@ -6,6 +6,10 @@ language = "auto"
 # 配色："auto" 跟随 DTK/系统，也可强制指定 "light" 或 "dark"。
 theme = "auto"
 
+# Player area style: "classic", "ink", "cyber", "dj" or "vapor".
+# 播放区风格："classic" 经典、"ink" 水墨、"cyber" 赛博、"dj" 夜店、"vapor" 蒸汽波。
+player_theme = "cyber"
+
 [online]
 # Hide NetEase tracks that need a membership the current account does not have.
 # 隐藏当前账号无权限播放的网易云 VIP 歌曲。
