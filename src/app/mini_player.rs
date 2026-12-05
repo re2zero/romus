@@ -121,11 +121,18 @@ impl Render for MiniPlayer {
             .map(|config| config.config.mini_player.opacity)
             .unwrap_or(0.7)
             .clamp(0.4, 1.0);
-        let drawn_theme = cx
+        let (drawn_theme, player_background, player_accent) = cx
             .try_global::<LoadedClientConfig>()
-            .map(|config| config.config.player_theme)
-            .unwrap_or_default();
-        let style = player_theme::style(drawn_theme);
+            .map(|config| {
+                (
+                    config.config.player_theme,
+                    config.config.player_background,
+                    config.config.player_accent,
+                )
+            })
+            .unwrap_or((PlayerTheme::default(), true, Default::default()));
+        let skin = player_theme::Skin::new(drawn_theme, player_background, player_accent);
+        let style = skin.style();
         let themed = drawn_theme.is_themed();
         let font = player_theme::font_family(drawn_theme);
         let now = self.started.elapsed().as_secs_f32();
@@ -270,6 +277,7 @@ impl Render for MiniPlayer {
                                 dt,
                                 playing,
                                 hover,
+                                skin.accent_pair(),
                             );
                         },
                     )
@@ -536,6 +544,8 @@ impl Render for MiniPlayer {
                                         },
                                         playing,
                                         opacity,
+                                        skin.background,
+                                        skin.accent_pair(),
                                     );
                                 },
                             )

@@ -6,8 +6,8 @@ use dtk_gpui::theme::ActiveDtkTheme;
 use dtk_gpui::widgets::Slider as DtkSlider;
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::{
-    AnyElement, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString,
-    Styled, Task, Window, div, prelude::*, px,
+    AnyElement, Context, Entity, EventEmitter, Hsla, IntoElement, ParentElement, Render,
+    SharedString, Styled, Task, Window, div, prelude::*, px,
 };
 
 use crate::{
@@ -18,7 +18,7 @@ use crate::{
     i18n::{self, LanguagePreference, tr},
     runtime::Tokio,
     services::{
-        config::{LoadedClientConfig, PlayerTheme, ThemePreference},
+        config::{LoadedClientConfig, PlayerAccent, PlayerTheme, ThemePreference},
         online::{self, Quality},
     },
     ui::{icons::IconName, theme, widgets},
@@ -28,6 +28,8 @@ pub struct SettingsPage {
     services: Services,
     theme: ThemePreference,
     player_theme: PlayerTheme,
+    player_background: bool,
+    player_accent: PlayerAccent,
     language: LanguagePreference,
     hide_unplayable_vip: bool,
     quality: Quality,
@@ -63,6 +65,12 @@ impl SettingsPage {
             player_theme: config
                 .as_ref()
                 .map_or_default(|config| config.config.player_theme),
+            player_background: config
+                .as_ref()
+                .is_none_or(|config| config.config.player_background),
+            player_accent: config
+                .as_ref()
+                .map_or_default(|config| config.config.player_accent),
             language: config
                 .as_ref()
                 .map_or_default(|config| config.config.language),
@@ -264,6 +272,85 @@ impl Render for SettingsPage {
             .into_any_element()
         };
 
+        let player_accent = self.player_accent;
+        let player_accent_chip = |id: &'static str,
+                                  label: &'static str,
+                                  value: PlayerAccent,
+                                  p: &dtk_gpui::theme::Palette|
+         -> AnyElement {
+            let config = config.clone();
+            let services = services.clone();
+            let page = page.clone();
+            let selected = player_accent == value;
+            let dot = value
+                .rgb()
+                .map(|hex| Hsla::from(crate::ui::player_theme::rgb(hex)))
+                .unwrap_or_else(|| theme::muted(p));
+            let hover = theme::hover_background(p);
+            div()
+                .id(id)
+                .h(px(28.))
+                .px(px(12.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(if selected {
+                    theme::on_accent(p)
+                } else {
+                    theme::text(p)
+                })
+                .bg(if selected {
+                    theme::accent(p)
+                } else {
+                    theme::card_background(p)
+                })
+                .when(!selected, |chip| chip.hover(move |chip| chip.bg(hover)))
+                .on_click(move |_, _, cx| {
+                    if let Err(error) = config.save_player_accent(value) {
+                        crate::ui::feedback::error(error.to_string(), cx);
+                        return;
+                    }
+                    if let Some(mut loaded) = cx.try_global::<LoadedClientConfig>().cloned() {
+                        loaded.config.player_accent = value;
+                        cx.set_global(loaded);
+                    }
+                    let _ = page.update(cx, |page, cx| {
+                        page.player_accent = value;
+                        cx.notify();
+                    });
+                    services.request(PageEvent::PlayerAppearanceChanged, cx);
+                })
+                .child(div().size(px(9.)).rounded_full().bg(dot))
+                .child(label)
+                .into_any_element()
+        };
+        let player_background = self.player_background;
+        let background_switch = {
+            let config = config.clone();
+            let services = services.clone();
+            let page = page.clone();
+            dtk_gpui::widgets::SwitchButton::new("settings-player-background")
+                .checked(player_background)
+                .on_change(move |value, _, cx| {
+                    if let Err(error) = config.save_player_background(*value) {
+                        crate::ui::feedback::error(error.to_string(), cx);
+                        return;
+                    }
+                    if let Some(mut loaded) = cx.try_global::<LoadedClientConfig>().cloned() {
+                        loaded.config.player_background = *value;
+                        cx.set_global(loaded);
+                    }
+                    let _ = page.update(cx, |page, cx| {
+                        page.player_background = *value;
+                        cx.notify();
+                    });
+                    services.request(PageEvent::PlayerAppearanceChanged, cx);
+                })
+        };
+
         let player_theme_card = self.card(
             &p,
             tr("Player area", "播放区"),
@@ -309,11 +396,100 @@ impl Render for SettingsPage {
                 )
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(theme::text(&p))
+                                        .child(tr("Stage background", "装饰背景")),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(theme::muted(&p))
+                                        .child(tr(
+                                            "Paint the themed artwork behind the player; turn it off for a clean gradient.",
+                                            "主题播放区绘制装饰背景；关闭后使用简洁渐变。",
+                                        )),
+                                ),
+                        )
+                        .child(background_switch),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(theme::text(&p))
+                                .child(tr("Accent color", "强调色")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(6.))
+                                .child(player_accent_chip(
+                                    "player-accent-default",
+                                    tr("Theme", "跟随主题"),
+                                    PlayerAccent::Default,
+                                    &p,
+                                ))
+                                .child(player_accent_chip(
+                                    "player-accent-blue",
+                                    tr("Blue", "蓝"),
+                                    PlayerAccent::Blue,
+                                    &p,
+                                ))
+                                .child(player_accent_chip(
+                                    "player-accent-cyan",
+                                    tr("Cyan", "青"),
+                                    PlayerAccent::Cyan,
+                                    &p,
+                                ))
+                                .child(player_accent_chip(
+                                    "player-accent-magenta",
+                                    tr("Magenta", "品红"),
+                                    PlayerAccent::Magenta,
+                                    &p,
+                                ))
+                                .child(player_accent_chip(
+                                    "player-accent-amber",
+                                    tr("Amber", "琥珀"),
+                                    PlayerAccent::Amber,
+                                    &p,
+                                ))
+                                .child(player_accent_chip(
+                                    "player-accent-green",
+                                    tr("Green", "绿"),
+                                    PlayerAccent::Green,
+                                    &p,
+                                ))
+                                .child(player_accent_chip(
+                                    "player-accent-rose",
+                                    tr("Rose", "玫红"),
+                                    PlayerAccent::Rose,
+                                    &p,
+                                )),
+                        ),
+                )
+                .child(
+                    div()
                         .text_size(px(12.))
                         .text_color(theme::muted(&p))
                         .child(tr(
-                            "The main player and the floating mini player share this style. Classic keeps the compact 88px bar.",
-                            "主播放区与浮动迷你播放器共用这套风格；经典模式保留原来的 88px 播放条。",
+                            "Background and accent apply to the four themed styles; Classic keeps the system colors and the 110px bar.",
+                            "背景与强调色作用于四种主题样式；经典模式沿用系统配色并保留 110px 播放条。",
                         )),
                 )
                 .into_any_element(),

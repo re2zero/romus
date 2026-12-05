@@ -377,6 +377,12 @@ impl Shell {
             PageEvent::PlayerThemeChanged(_) => {
                 self.volume_open = false;
                 self.player_area.update(cx, |_, cx| cx.notify());
+                cx.refresh_windows();
+                cx.notify();
+            }
+            PageEvent::PlayerAppearanceChanged => {
+                self.player_area.update(cx, |_, cx| cx.notify());
+                cx.refresh_windows();
                 cx.notify();
             }
             PageEvent::LanguageChanged => cx.refresh_windows(),

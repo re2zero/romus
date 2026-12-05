@@ -167,15 +167,22 @@ impl PlayerArea {
 
 impl Render for PlayerArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme_mode, player_height) = cx
+        let (theme_mode, player_height, background, accent) = cx
             .try_global::<crate::services::config::LoadedClientConfig>()
             .map(|config| {
                 (
                     config.config.player_theme,
                     config.config.player_height,
+                    config.config.player_background,
+                    config.config.player_accent,
                 )
             })
-            .unwrap_or((PlayerTheme::default(), STAGE_HEIGHT));
+            .unwrap_or((
+                PlayerTheme::default(),
+                STAGE_HEIGHT,
+                true,
+                crate::services::config::PlayerAccent::default(),
+            ));
         if !theme_mode.is_themed() {
             return div().into_any_element();
         }
@@ -188,7 +195,8 @@ impl Render for PlayerArea {
         let time = if reduce_motion { 2.4 } else { elapsed };
 
         let p = cx.dtk_palette().clone();
-        let style = player_theme::style(theme_mode);
+        let skin = player_theme::Skin::new(theme_mode, background, accent);
+        let style = skin.style();
         let snapshot = self.playback.read(cx).snapshot.clone();
         let queue = self.playback.read(cx).queue.clone();
         let current = queue.current().cloned();
@@ -388,6 +396,7 @@ impl Render for PlayerArea {
                     dt,
                     playing,
                     hover,
+                    skin.accent_pair(),
                 );
             },
         )
@@ -650,8 +659,8 @@ impl Render for PlayerArea {
             gpui_kit::canvas(
                 |_, _, _| {},
                 move |bounds, _, window, _| {
-                    player_theme::paint_stage(
-                        theme_mode,
+                    player_theme::paint_player_stage(
+                        skin,
                         window,
                         bounds,
                         if reduce_motion {

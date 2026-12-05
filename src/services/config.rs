@@ -22,6 +22,10 @@ fn default_player_height() -> f32 {
     DEFAULT_PLAYER_HEIGHT
 }
 
+fn default_player_background() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClientConfig {
@@ -29,6 +33,11 @@ pub struct ClientConfig {
     pub theme: ThemePreference,
     /// Visual style of the main and floating player areas.
     pub player_theme: PlayerTheme,
+    /// Whether themed player areas paint their decorative stage background.
+    #[serde(default = "default_player_background")]
+    pub player_background: bool,
+    /// Optional accent override for player controls, VU meters and artwork.
+    pub player_accent: PlayerAccent,
     /// Height of the bottom player area in logical pixels.
     #[serde(default = "default_player_height")]
     pub player_height: f32,
@@ -63,8 +72,8 @@ impl ThemePreference {
     }
 }
 
-/// Visual style of the player area. `Classic` keeps the compact 88px bar;
-/// the other variants replace the whole bottom area with a themed stage.
+/// Visual style of the player area. `Classic` keeps the compact DTK bar; the
+/// other variants replace the whole bottom area with a themed stage.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlayerTheme {
@@ -91,6 +100,58 @@ impl PlayerTheme {
 
     pub const fn is_themed(self) -> bool {
         !matches!(self, Self::Classic)
+    }
+}
+
+/// Accent palette for the player controls, VU meters and progress artwork.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayerAccent {
+    /// Keep the accent baked into the selected player theme.
+    #[default]
+    Default,
+    Blue,
+    Cyan,
+    Magenta,
+    Amber,
+    Green,
+    Rose,
+}
+
+impl PlayerAccent {
+    pub const ALL: [Self; 7] = [
+        Self::Default,
+        Self::Blue,
+        Self::Cyan,
+        Self::Magenta,
+        Self::Amber,
+        Self::Green,
+        Self::Rose,
+    ];
+
+    pub const fn config_value(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Blue => "blue",
+            Self::Cyan => "cyan",
+            Self::Magenta => "magenta",
+            Self::Amber => "amber",
+            Self::Green => "green",
+            Self::Rose => "rose",
+        }
+    }
+
+    /// `0xRRGGBB`, or `None` to keep the theme's own accent.
+    pub const fn rgb(self) -> Option<u32> {
+        match self {
+            Self::Default => None,
+            Self::Blue => Some(0x4a90d9),
+            Self::Cyan => Some(0x22c7e6),
+            Self::Magenta => Some(0xe94fd0),
+            Self::Amber => Some(0xff9a2f),
+            Self::Green => Some(0x51c27a),
+            Self::Rose => Some(0xe0556f),
+        }
     }
 }
 
@@ -298,6 +359,30 @@ impl LoadedClientConfig {
             .parse::<toml_edit::DocumentMut>()
             .with_context(|| format!("invalid client config {}", self.path.display()))?;
         document["player_height"] = toml_edit::value(f64::from(height.round()));
+        crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
+            .with_context(|| format!("failed to save client config {}", self.path.display()))
+    }
+
+    /// Persists whether the themed player paints its decorative background.
+    pub fn save_player_background(&self, enabled: bool) -> Result<()> {
+        let contents = fs::read_to_string(&self.path)
+            .with_context(|| format!("failed to read client config {}", self.path.display()))?;
+        let mut document = contents
+            .parse::<toml_edit::DocumentMut>()
+            .with_context(|| format!("invalid client config {}", self.path.display()))?;
+        document["player_background"] = toml_edit::value(enabled);
+        crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
+            .with_context(|| format!("failed to save client config {}", self.path.display()))
+    }
+
+    /// Persists the player accent override.
+    pub fn save_player_accent(&self, accent: PlayerAccent) -> Result<()> {
+        let contents = fs::read_to_string(&self.path)
+            .with_context(|| format!("failed to read client config {}", self.path.display()))?;
+        let mut document = contents
+            .parse::<toml_edit::DocumentMut>()
+            .with_context(|| format!("invalid client config {}", self.path.display()))?;
+        document["player_accent"] = toml_edit::value(accent.config_value());
         crate::utils::atomic_write(&self.path, document.to_string().as_bytes())
             .with_context(|| format!("failed to save client config {}", self.path.display()))
     }
@@ -552,6 +637,19 @@ mod tests {
         // Configs written before the resizable bar must keep loading.
         let config: ClientConfig = toml::from_str("language = \"auto\"\n").unwrap();
         assert_eq!(config.player_height, DEFAULT_PLAYER_HEIGHT);
+        assert!(config.player_background);
+        assert_eq!(config.player_accent, PlayerAccent::Default);
+    }
+
+    #[test]
+    fn player_appearance_config_round_trips() {
+        let config: ClientConfig = toml::from_str(
+            "player_background = false\nplayer_accent = \"magenta\"\n",
+        )
+        .unwrap();
+        assert!(!config.player_background);
+        assert_eq!(config.player_accent, PlayerAccent::Magenta);
+        assert_eq!(config.player_accent.rgb(), Some(0xe94fd0));
     }
 
     #[test]

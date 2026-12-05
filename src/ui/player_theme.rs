@@ -10,7 +10,7 @@ use gpui_kit::{
     size,
 };
 
-use crate::services::config::PlayerTheme;
+use crate::services::config::{PlayerAccent, PlayerTheme};
 
 /// Fallback height of the themed player area. The live height comes from
 /// `ClientConfig::player_height` so the bar can be resized.
@@ -193,6 +193,51 @@ pub fn style(theme: PlayerTheme) -> Style {
             control_text: rgb(0xffffff),
             light: false,
         },
+    }
+}
+
+/// Configurable appearance shared by the main player and the floating mini
+/// player: a base theme, an optional decorative background and an optional
+/// accent override.
+#[derive(Clone, Copy, Debug)]
+pub struct Skin {
+    pub theme: PlayerTheme,
+    pub background: bool,
+    pub accent: Option<Rgba>,
+}
+
+impl Skin {
+    pub fn new(theme: PlayerTheme, background: bool, accent: PlayerAccent) -> Self {
+        Self {
+            theme,
+            background,
+            accent: accent.rgb().map(rgb),
+        }
+    }
+
+    pub fn style(&self) -> Style {
+        let mut style = style(self.theme);
+        if let Some(accent) = self.accent {
+            style.accent = accent;
+            style.accent2 = lighten(accent, 0.38);
+            style.border = with_alpha(accent, 0.35);
+        }
+        style
+    }
+
+    pub fn accent_pair(&self) -> Option<(Rgba, Rgba)> {
+        let accent = self.accent?;
+        Some((accent, lighten(accent, 0.30)))
+    }
+}
+
+fn lighten(color: Rgba, amount: f32) -> Rgba {
+    let amount = amount.clamp(0., 1.);
+    Rgba {
+        r: color.r + (1. - color.r) * amount,
+        g: color.g + (1. - color.g) * amount,
+        b: color.b + (1. - color.b) * amount,
+        a: color.a,
     }
 }
 
@@ -441,6 +486,126 @@ pub fn paint_stage(
         PlayerTheme::Classic => {}
     }
 }
+
+/// Paints the configurable player stage: either the full themed artwork or a
+/// plain gradient, followed by an optional accent wash.
+pub fn paint_player_stage(
+    skin: Skin,
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    time: f32,
+    playing: bool,
+) {
+    if matches!(skin.theme, PlayerTheme::Classic) {
+        return;
+    }
+    let width = bounds.size.width.as_f32();
+    let height = bounds.size.height.as_f32();
+    if width < 8. || height < 8. {
+        return;
+    }
+    let ox = bounds.origin.x.as_f32();
+    let oy = bounds.origin.y.as_f32();
+    if skin.background {
+        paint_stage(skin.theme, window, bounds, time, playing);
+    } else {
+        paint_plain_stage(skin.theme, window, ox, oy, width, height);
+    }
+    if let Some((accent, secondary)) = skin.accent_pair() {
+        paint_accent_wash(
+            window,
+            ox,
+            oy,
+            width,
+            height,
+            accent,
+            secondary,
+            skin.background,
+            style(skin.theme).light,
+            1.0,
+        );
+    }
+}
+
+fn paint_plain_stage(theme: PlayerTheme, window: &mut Window, ox: f32, oy: f32, w: f32, h: f32) {
+    let Some(stops) = plain_stage_stops(theme) else {
+        return;
+    };
+    gradient_bands(window, w, h, ox, oy, &stops, 32);
+}
+
+fn plain_stage_stops(theme: PlayerTheme) -> Option<Vec<(f32, Rgba)>> {
+    match theme {
+        PlayerTheme::Ink => Some(vec![
+            (0., rgb(0xf6efdf)),
+            (0.62, rgb(0xeadfcb)),
+            (1., rgb(0xdccdaf)),
+        ]),
+        PlayerTheme::Cyber => Some(vec![
+            (0., rgb(0x080b18)),
+            (0.58, rgb(0x11152b)),
+            (1., rgb(0x1c1038)),
+        ]),
+        PlayerTheme::Dj => Some(vec![
+            (0., rgb(0x120a17)),
+            (0.55, rgb(0x1d0f18)),
+            (1., rgb(0x2a1017)),
+        ]),
+        PlayerTheme::Vapor => Some(vec![
+            (0., rgb(0x2b1046)),
+            (0.55, rgb(0x5b2a72)),
+            (1., rgb(0x1a0a30)),
+        ]),
+        PlayerTheme::Classic => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_accent_wash(
+    window: &mut Window,
+    ox: f32,
+    oy: f32,
+    w: f32,
+    h: f32,
+    accent: Rgba,
+    secondary: Rgba,
+    artwork: bool,
+    light: bool,
+    opacity: f32,
+) {
+    let strength = if light { 0.55 } else { 1.0 } * opacity.clamp(0., 1.);
+    // A soft corner glow keeps the original artwork recognisable while making
+    // the selected accent visible.
+    for layer in 0..8 {
+        let radius = h * (0.45 + layer as f32 * 0.24);
+        fill_circle(
+            window,
+            ox + w * 0.86,
+            oy + h * 0.42,
+            radius,
+            Rgba {
+                a: 0.016 * strength * (1. - layer as f32 / 8.),
+                ..accent
+            },
+        );
+    }
+    let top = if artwork { 0.012 } else { 0.035 };
+    let bottom = if artwork { 0.075 } else { 0.16 };
+    gradient_bands(
+        window,
+        w,
+        h,
+        ox,
+        oy,
+        &[
+            (0., with_alpha(accent, 0.)),
+            (0.62, with_alpha(secondary, top * strength)),
+            (1., with_alpha(accent, bottom * strength)),
+        ],
+        24,
+    );
+}
+
 
 fn paint_ink_stage(
     window: &mut Window,
@@ -1206,6 +1371,7 @@ fn paint_vapor_stage(
 // Mini player backgrounds
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 pub fn paint_mini_background(
     theme: PlayerTheme,
     window: &mut Window,
@@ -1213,6 +1379,8 @@ pub fn paint_mini_background(
     time: f32,
     playing: bool,
     opacity: f32,
+    background: bool,
+    accent: Option<(Rgba, Rgba)>,
 ) {
     let w = bounds.size.width.as_f32();
     let h = bounds.size.height.as_f32();
@@ -1223,6 +1391,21 @@ pub fn paint_mini_background(
     let oy = bounds.origin.y.as_f32();
     let opacity = opacity.clamp(0.4, 1.);
     let tint = |color: Rgba| with_alpha(color, opacity);
+    if !background {
+        if let Some(stops) = plain_stage_stops(theme) {
+            let tinted: Vec<(f32, Rgba)> = stops
+                .iter()
+                .map(|(position, color)| (*position, tint(*color)))
+                .collect();
+            gradient_bands(window, w, h, ox, oy, &tinted, 24);
+        }
+        if let Some((accent, secondary)) = accent {
+            paint_accent_wash(
+                window, ox, oy, w, h, accent, secondary, false, style(theme).light, opacity,
+            );
+        }
+        return;
+    }
     match theme {
         PlayerTheme::Ink => {
             gradient_bands(
@@ -1564,6 +1747,11 @@ pub fn paint_mini_background(
         }
         PlayerTheme::Classic => {}
     }
+    if let Some((accent, secondary)) = accent {
+        paint_accent_wash(
+            window, ox, oy, w, h, accent, secondary, true, style(theme).light, opacity,
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1678,6 +1866,7 @@ pub fn paint_progress(
     dt: f32,
     playing: bool,
     hover: Option<f32>,
+    accent: Option<(Rgba, Rgba)>,
 ) {
     let w = bounds.size.width.as_f32();
     let h = bounds.size.height.as_f32();
@@ -1689,16 +1878,16 @@ pub fn paint_progress(
     let oy = bounds.origin.y.as_f32();
     match theme {
         PlayerTheme::Ink => {
-            paint_ink_progress(window, ox, oy, w, h, visual, ratio, dt, playing, hover)
+            paint_ink_progress(window, ox, oy, w, h, visual, ratio, dt, playing, hover, accent)
         }
         PlayerTheme::Cyber => {
-            paint_cyber_progress(window, ox, oy, w, h, visual, ratio, dt, playing, hover)
+            paint_cyber_progress(window, ox, oy, w, h, visual, ratio, dt, playing, hover, accent)
         }
         PlayerTheme::Dj => {
-            paint_dj_progress(window, ox, oy, w, h, visual, ratio, dt, playing, hover)
+            paint_dj_progress(window, ox, oy, w, h, visual, ratio, dt, playing, hover, accent)
         }
         PlayerTheme::Vapor => {
-            paint_vapor_progress(window, ox, oy, w, h, visual, ratio, dt, playing, hover)
+            paint_vapor_progress(window, ox, oy, w, h, visual, ratio, dt, playing, hover, accent)
         }
         PlayerTheme::Classic => {}
     }
@@ -1716,6 +1905,7 @@ fn paint_ink_progress(
     dt: f32,
     playing: bool,
     hover: Option<f32>,
+    accent: Option<(Rgba, Rgba)>,
 ) {
     let time = visual.music;
     let play_x = ox + 5. + ratio.clamp(0., 1.) * (w - 10.).max(1.);
@@ -1759,6 +1949,12 @@ fn paint_ink_progress(
     }
     let ink_top = rgb(0x3a3226);
     let ink_bottom = rgb(0x1d1811);
+    let primary = accent
+        .map(|value| value.0)
+        .unwrap_or_else(|| rgb(0xa53326));
+    let gold = accent
+        .map(|value| value.1)
+        .unwrap_or_else(|| rgb(0xa97e3f));
     let bars = visual.bars.clone();
     // Ink wash under the played bars.
     let mut wash = PathBuilder::fill();
@@ -1810,12 +2006,7 @@ fn paint_ink_progress(
                 x,
                 base - bar_height,
                 1.2,
-                Rgba {
-                    r: 0.66,
-                    g: 0.49,
-                    b: 0.25,
-                    a: 0.72,
-                },
+                Rgba { a: 0.72, ..gold },
             );
         } else {
             fill_rect(
@@ -1835,7 +2026,7 @@ fn paint_ink_progress(
         }
     }
     // Red glimmer around the brush head.
-    glow(window, play_x, base - 10., 26., rgb(0xb33a2b), 6);
+    glow(window, play_x, base - 10., 26., primary, 6);
     // Brush silhouette.
     fill_polygon(
         window,
@@ -1854,7 +2045,7 @@ fn paint_ink_progress(
             a: 0.95,
         },
     );
-    fill_circle(window, play_x, base + 2., 3.4, rgb(0xa53326));
+    fill_circle(window, play_x, base + 2., 3.4, primary);
     fill_circle(window, play_x, base + 2., 1.2, rgb(0xf6ead0));
     // Ink spray and drips.
     if playing {
@@ -1922,12 +2113,7 @@ fn paint_ink_progress(
                 particle.x,
                 particle.y,
                 particle.size * (0.5 + alpha * 0.5),
-                Rgba {
-                    r: 0.66,
-                    g: 0.49,
-                    b: 0.25,
-                    a: alpha * 0.8,
-                },
+                Rgba { a: alpha * 0.8, ..gold },
             ),
             _ => fill_circle(
                 window,
@@ -1952,10 +2138,8 @@ fn paint_ink_progress(
         8. + phase * 26.,
         1.,
         Rgba {
-            r: 0.65,
-            g: 0.20,
-            b: 0.15,
             a: 0.12 * (1. - phase),
+            ..primary
         },
     );
     paint_hover_guide(
@@ -1987,6 +2171,7 @@ fn paint_cyber_progress(
     dt: f32,
     playing: bool,
     hover: Option<f32>,
+    accent: Option<(Rgba, Rgba)>,
 ) {
     let time = visual.music;
     let play_x = ox + 12. + ratio.clamp(0., 1.) * (w - 24.).max(1.);
@@ -1994,9 +2179,11 @@ fn paint_cyber_progress(
     let pitch = 8.5;
     let count = ((w / pitch) as usize).max(8);
     let energy = visual.energy;
-    let cyan = rgb(0x24f0ff);
+    let cyan = accent.map(|value| value.0).unwrap_or_else(|| rgb(0x24f0ff));
     let blue = rgb(0x6f8dff);
-    let magenta = rgb(0xff2bd6);
+    let magenta = accent
+        .map(|value| value.1)
+        .unwrap_or_else(|| rgb(0xff2bd6));
     // Baseline ticks.
     for index in 0..((w / 26.) as usize) {
         fill_rect(
@@ -2243,6 +2430,7 @@ fn paint_dj_progress(
     dt: f32,
     playing: bool,
     hover: Option<f32>,
+    accent: Option<(Rgba, Rgba)>,
 ) {
     let time = visual.music;
     let play_x = ox + 10. + ratio.clamp(0., 1.) * (w - 20.).max(1.);
@@ -2265,9 +2453,13 @@ fn paint_dj_progress(
             a: 0.06,
         },
     );
-    let hot_start = with_alpha(rgb(0xff8a1f), 0.55);
-    let hot_mid = rgb(0xff8a1f);
-    let hot_end = rgb(0xff4d6d);
+    let hot_mid = accent
+        .map(|value| value.0)
+        .unwrap_or_else(|| rgb(0xff8a1f));
+    let hot_end = accent
+        .map(|value| value.1)
+        .unwrap_or_else(|| rgb(0xff4d6d));
+    let hot_start = with_alpha(hot_mid, 0.55);
     let bars = visual.bars_for(count);
     for (index, bar) in bars.iter_mut().enumerate() {
         let x = ox + (index as f32 + 0.5) * pitch;
@@ -2373,7 +2565,7 @@ fn paint_dj_progress(
             },
         );
     }
-    glow(window, play_x, rail_y, 30., rgb(0xff8a1f), 6);
+    glow(window, play_x, rail_y, 30., hot_mid, 6);
     // Fader knob.
     let knob_w = 18.;
     let knob_h = 20.;
@@ -2490,6 +2682,7 @@ fn paint_vapor_progress(
     dt: f32,
     playing: bool,
     hover: Option<f32>,
+    accent: Option<(Rgba, Rgba)>,
 ) {
     let time = visual.music;
     let play_x = ox + 14. + ratio.clamp(0., 1.) * (w - 28.).max(1.);
@@ -2528,9 +2721,15 @@ fn paint_vapor_progress(
             },
         );
     }
-    let pastel_start = rgb(0xff7ad9);
-    let pastel_mid = rgb(0xd7a6ff);
-    let pastel_end = rgb(0x66e0ff);
+    let pastel_start = accent
+        .map(|value| value.0)
+        .unwrap_or_else(|| rgb(0xff7ad9));
+    let pastel_mid = accent
+        .map(|value| mix(value.0, value.1, 0.5))
+        .unwrap_or_else(|| rgb(0xd7a6ff));
+    let pastel_end = accent
+        .map(|value| value.1)
+        .unwrap_or_else(|| rgb(0x66e0ff));
     let bars = visual.bars_for(count);
     for (index, bar) in bars.iter_mut().enumerate() {
         let x = ox + (index as f32 + 0.5) * pitch;
@@ -2649,11 +2848,7 @@ fn paint_vapor_progress(
     // VHS tracking slices around the knob.
     for index in 0..3 {
         let offset = (index as f32 - 1.) * 3. + (time * 9. + index as f32).sin() * 1.5;
-        let color = if index == 1 {
-            rgb(0x66e0ff)
-        } else {
-            rgb(0xff7ad9)
-        };
+        let color = if index == 1 { pastel_end } else { pastel_start };
         fill_rect(
             window,
             play_x - 13. + offset,
@@ -2665,7 +2860,7 @@ fn paint_vapor_progress(
         );
     }
     // Chrome knob.
-    glow(window, play_x, rail_y, 26., rgb(0xff7ad9), 6);
+    glow(window, play_x, rail_y, 26., pastel_start, 6);
     let knob_w = 26.;
     let knob_h = 18.;
     fill_rect(
@@ -2829,6 +3024,7 @@ pub fn paint_mini_progress(
     dt: f32,
     playing: bool,
     hover: Option<f32>,
+    accent: Option<(Rgba, Rgba)>,
 ) {
     let w = bounds.size.width.as_f32();
     let h = bounds.size.height.as_f32();
@@ -2902,7 +3098,13 @@ pub fn paint_mini_progress(
                     },
                 );
             }
-            fill_circle(window, play_x, rail_y - 1., 3.2, rgb(0xa53326));
+            fill_circle(
+                window,
+                play_x,
+                rail_y - 1.,
+                3.2,
+                accent.map(|value| value.0).unwrap_or_else(|| rgb(0xa53326)),
+            );
             fill_circle(window, play_x, rail_y - 1., 1.1, rgb(0xf6ead0));
         }
         PlayerTheme::Cyber => {
@@ -2918,8 +3120,8 @@ pub fn paint_mini_progress(
                     0.,
                     if on {
                         mix(
-                            rgb(0x24f0ff),
-                            rgb(0xff2bd6),
+                            accent.map(|value| value.0).unwrap_or_else(|| rgb(0x24f0ff)),
+                            accent.map(|value| value.1).unwrap_or_else(|| rgb(0xff2bd6)),
                             ((x - ox) / (w).max(1.)).clamp(0., 1.),
                         )
                     } else {
@@ -2955,8 +3157,8 @@ pub fn paint_mini_progress(
                     0.,
                     if played {
                         mix(
-                            rgb(0x24f0ff),
-                            rgb(0xff2bd6),
+                            accent.map(|value| value.0).unwrap_or_else(|| rgb(0x24f0ff)),
+                            accent.map(|value| value.1).unwrap_or_else(|| rgb(0xff2bd6)),
                             ((x - ox) / (play_x - ox).max(1.)).clamp(0., 1.),
                         )
                     } else {
@@ -2997,8 +3199,8 @@ pub fn paint_mini_progress(
                 let bar_height = 2. + *bar * (h - 7.);
                 let color = if played {
                     mix(
-                        rgb(0xff8a1f),
-                        rgb(0xff4d6d),
+                        accent.map(|value| value.0).unwrap_or_else(|| rgb(0xff8a1f)),
+                        accent.map(|value| value.1).unwrap_or_else(|| rgb(0xff4d6d)),
                         ((x - ox) / (play_x - ox).max(1.)).clamp(0., 1.),
                     )
                 } else {
@@ -3068,7 +3270,7 @@ pub fn paint_mini_progress(
                 rgb(0xe8dccb),
             );
             fill_rect(window, play_x - 3., rail_y - 7., 6., 4., 2., rgb(0xfff8ee));
-            fill_circle(window, play_x, rail_y, 1.4, rgb(0xff8a1f));
+            fill_circle(window, play_x, rail_y, 1.4, accent.map(|value| value.0).unwrap_or_else(|| rgb(0xff8a1f)));
         }
         PlayerTheme::Vapor => {
             let count = ((w / 7.) as usize).max(10);
@@ -3087,8 +3289,8 @@ pub fn paint_mini_progress(
                 let bar_height = 2. + *bar * (h - 7.);
                 let color = if played {
                     mix(
-                        rgb(0xff7ad9),
-                        rgb(0x66e0ff),
+                        accent.map(|value| value.0).unwrap_or_else(|| rgb(0xff7ad9)),
+                        accent.map(|value| value.1).unwrap_or_else(|| rgb(0x66e0ff)),
                         ((x - ox) / (play_x - ox).max(1.)).clamp(0., 1.),
                     )
                 } else {
@@ -3158,7 +3360,7 @@ pub fn paint_mini_progress(
                 rgb(0xffd7ea),
             );
             fill_rect(window, play_x - 5., rail_y - 6., 10., 4., 2., rgb(0xfff8ee));
-            fill_circle(window, play_x, rail_y, 1.2, rgb(0xff7ad9));
+            fill_circle(window, play_x, rail_y, 1.2, accent.map(|value| value.0).unwrap_or_else(|| rgb(0xff7ad9)));
         }
         PlayerTheme::Classic => {}
     }
