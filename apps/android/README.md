@@ -34,17 +34,17 @@ files under `target/` are managed by GPUiForge; update the configuration and run
 
 ## Desktop preview
 
-From the repository root:
+The Android demo is a standalone Cargo package, so run it from this directory:
 
 ```bash
 cargo run -p romus-android
 ```
 
 This opens the mobile layout in a desktop window. It does not emulate Android
-system UI, touch input, or platform services. The default `cargo run` still starts
-the desktop player.
+system UI, touch input, or platform services. Running `cargo run` from the
+repository root still starts the desktop player.
 
 ## References
 
 - [GPUI Android hosting](https://github.com/cradiy/gpui/blob/ace68f8616ba958d429edea50b61420acba7a232/crates/gpui_android/docs/hosting.md)
-- [GPUiForge usage](https://github.com/cradiy/gpuiforge/blob/main/docs/usage.md)
+- [GPUiforge usage](https://github.com/cradiy/gpuiforge/blob/main/docs/usage.md)

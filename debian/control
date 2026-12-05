@@ -16,7 +16,7 @@ Build-Depends: debhelper-compat (= 13),
  libxkbcommon-dev,
  libxkbcommon-x11-dev
 Standards-Version: 4.6.0
-Homepage: https://github.com/cradiy/romus
+Homepage: https://github.com/re2zero/romus
 Rules-Requires-Root: no
 
 Package: romus
